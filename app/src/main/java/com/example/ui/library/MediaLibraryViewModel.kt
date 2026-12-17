@@ -3,6 +3,7 @@ package com.example.ui.library
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.repository.MediaImportResult
 import com.example.data.repository.MediaLibraryRepository
 import com.example.domain.model.MediaAsset
 import com.example.domain.model.MediaType
@@ -53,9 +54,22 @@ class MediaLibraryViewModel(
 
     fun importMedia(uri: Uri, mediaType: MediaType) {
         viewModelScope.launch {
-            val asset = mediaLibraryRepository.importMediaUri(uri, mediaType)
-            statusFlow.value = "Imported ${mediaType.label}: ${asset.displayName}"
+            when (val result = mediaLibraryRepository.importMediaUriSafe(uri, mediaType)) {
+                is MediaImportResult.Success -> {
+                    statusFlow.value = "Imported ${mediaType.label}: ${result.asset.displayName}"
+                }
+                is MediaImportResult.UnsupportedType -> {
+                    statusFlow.value = "Unsupported ${mediaType.label.lowercase()} format (${result.detectedMime})."
+                }
+                is MediaImportResult.Error -> {
+                    statusFlow.value = "Import failed: ${result.message}"
+                }
+            }
         }
+    }
+
+    fun onImportCancelled() {
+        statusFlow.value = "Media import cancelled."
     }
 
     fun relinkMedia(assetId: String, newUri: Uri) {

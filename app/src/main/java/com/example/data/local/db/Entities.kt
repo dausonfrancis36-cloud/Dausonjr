@@ -18,6 +18,7 @@ data class ProjectEntity(
     val updatedAtMillis: Long,
     val lastAutosavedAtMillis: Long,
     val isRecoveredDraft: Boolean = false,
+    val status: String = "DRAFT",
 )
 
 @Entity(tableName = "media_assets")

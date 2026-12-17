@@ -75,6 +75,7 @@ import com.example.ui.theme.LocalStudioColors
 fun HomeScreen(
     state: HomeUiState,
     onOpenStudio: (StudioType, String?) -> Unit,
+    onOpenProjects: () -> Unit,
     onOpenMediaLibrary: () -> Unit,
     onOpenSettings: () -> Unit,
     onSelectMode: (com.example.domain.model.EditingMode) -> Unit,
@@ -380,11 +381,12 @@ fun HomeScreen(
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onBackground,
                     )
-                    Text(
-                        text = "${state.projects.size} SAVED",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    TextButton(
+                        onClick = onOpenProjects,
+                        modifier = Modifier.testTag("home_view_all_projects"),
+                    ) {
+                        Text("${state.projects.size} · View All")
+                    }
                 }
             }
 
@@ -561,9 +563,9 @@ private fun RecentProjectCard(
                         containerColor = container,
                     )
                     StudioBadge(
-                        text = project.lastOpenedMode.title.uppercase(),
-                        accentColor = modeAccentColor(project.lastOpenedMode),
-                        containerColor = modeAccentColor(project.lastOpenedMode).copy(alpha = 0.12f),
+                        text = project.status.label.uppercase(),
+                        accentColor = LocalStudioColors.current.unifiedAccent,
+                        containerColor = LocalStudioColors.current.unifiedContainer,
                     )
                 }
                 Spacer(modifier = Modifier.height(4.dp))

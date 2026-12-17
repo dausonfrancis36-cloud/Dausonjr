@@ -13,6 +13,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.util.UUID
 
+sealed interface MediaImportResult {
+    data class Success(val asset: MediaAsset) : MediaImportResult
+    data class UnsupportedType(val detectedMime: String) : MediaImportResult
+    data class Error(val message: String) : MediaImportResult
+}
+
 class MediaLibraryRepository(
     private val context: Context,
     private val mediaAssetDao: MediaAssetDao,
@@ -26,6 +32,19 @@ class MediaLibraryRepository(
         mediaAssetDao.observeAssetsByType(mediaType.name).map { list ->
             list.map { it.toDomainAsset() }
         }
+
+    suspend fun importMediaUriSafe(uri: Uri, mediaType: MediaType): MediaImportResult {
+        return runCatching {
+            val resolvedMime = context.contentResolver.getType(uri)
+            if (!isSupportedMimeType(resolvedMime, mediaType)) {
+                return MediaImportResult.UnsupportedType(resolvedMime ?: "unknown")
+            }
+            val asset = importMediaUri(uri, mediaType)
+            MediaImportResult.Success(asset)
+        }.getOrElse { error ->
+            MediaImportResult.Error(error.localizedMessage ?: "Unable to read selected media.")
+        }
+    }
 
     suspend fun importMediaUri(uri: Uri, mediaType: MediaType): MediaAsset {
         runCatching {
@@ -55,6 +74,18 @@ class MediaLibraryRepository(
         )
         mediaAssetDao.upsertAsset(entity)
         return entity.toDomainAsset()
+    }
+
+    companion object {
+        fun isSupportedMimeType(mimeType: String?, expectedType: MediaType): Boolean {
+            if (mimeType.isNullOrBlank()) return true
+            val normalized = mimeType.lowercase()
+            return when (expectedType) {
+                MediaType.PHOTO -> normalized.startsWith("image/")
+                MediaType.VIDEO -> normalized.startsWith("video/")
+                MediaType.AUDIO -> normalized.startsWith("audio/") || normalized == "application/ogg"
+            }
+        }
     }
 
     suspend fun relinkAsset(assetId: String, newUri: Uri) {

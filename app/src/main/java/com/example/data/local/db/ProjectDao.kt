@@ -27,6 +27,9 @@ interface ProjectDao {
     @Update
     suspend fun updateProject(project: ProjectEntity)
 
+    @Query("UPDATE projects SET status = :status, updatedAtMillis = :updatedAtMillis WHERE id = :projectId")
+    suspend fun updateProjectStatus(projectId: String, status: String, updatedAtMillis: Long)
+
     @Query("DELETE FROM projects WHERE id = :projectId")
     suspend fun deleteProjectById(projectId: String)
 

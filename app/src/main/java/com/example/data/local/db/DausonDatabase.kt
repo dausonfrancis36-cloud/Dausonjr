@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
@@ -11,7 +13,7 @@ import androidx.room.RoomDatabase
         MediaAssetEntity::class,
         ProjectMediaCrossRef::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class DausonDatabase : RoomDatabase() {
@@ -21,11 +23,21 @@ abstract class DausonDatabase : RoomDatabase() {
     companion object {
         private const val DB_NAME = "dauson_studio_v1.db"
 
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE projects ADD COLUMN status TEXT NOT NULL DEFAULT 'DRAFT'"
+                )
+            }
+        }
+
         fun create(context: Context): DausonDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 DausonDatabase::class.java,
                 DB_NAME,
-            ).build()
+            )
+                .addMigrations(MIGRATION_1_2)
+                .build()
     }
 }

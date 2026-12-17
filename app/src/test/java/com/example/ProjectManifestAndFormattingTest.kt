@@ -1,14 +1,18 @@
 package com.example
 
+import com.example.data.repository.MediaLibraryRepository
 import com.example.domain.model.EditingMode
 import com.example.domain.model.MediaType
 import com.example.domain.model.ProjectManifest
+import com.example.domain.model.ProjectStatus
 import com.example.domain.model.StudioType
 import com.example.ui.components.formatDuration
 import com.example.ui.components.formatFileSize
 import com.example.ui.components.formatSampleRate
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProjectManifestAndFormattingTest {
@@ -50,6 +54,19 @@ class ProjectManifestAndFormattingTest {
         assertEquals(EditingMode.ADVANCED, EditingMode.fromStorageKey("advanced"))
         assertEquals(StudioType.VIDEO, StudioType.fromStorageKey(null))
         assertEquals(MediaType.AUDIO, MediaType.fromStorageKey("audio"))
+        assertEquals(ProjectStatus.DRAFT, ProjectStatus.fromStorageKey("UNKNOWN"))
+        assertEquals(ProjectStatus.IN_PROGRESS, ProjectStatus.fromStorageKey("in_progress"))
+    }
+
+    @Test
+    fun `mime type validation rejects unsupported media formats`() {
+        assertTrue(MediaLibraryRepository.isSupportedMimeType("image/jpeg", MediaType.PHOTO))
+        assertFalse(MediaLibraryRepository.isSupportedMimeType("application/pdf", MediaType.PHOTO))
+        assertTrue(MediaLibraryRepository.isSupportedMimeType("video/mp4", MediaType.VIDEO))
+        assertFalse(MediaLibraryRepository.isSupportedMimeType("audio/mpeg", MediaType.VIDEO))
+        assertTrue(MediaLibraryRepository.isSupportedMimeType("audio/flac", MediaType.AUDIO))
+        assertTrue(MediaLibraryRepository.isSupportedMimeType("application/ogg", MediaType.AUDIO))
+        assertFalse(MediaLibraryRepository.isSupportedMimeType("text/plain", MediaType.AUDIO))
     }
 
     @Test

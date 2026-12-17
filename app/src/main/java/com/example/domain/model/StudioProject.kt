@@ -28,11 +28,25 @@ data class ProjectManifest(
     }
 }
 
+@Serializable
+enum class ProjectStatus(val label: String) {
+    DRAFT("Draft"),
+    IN_PROGRESS("In Progress"),
+    READY("Ready"),
+    ARCHIVED("Archived");
+
+    companion object {
+        fun fromStorageKey(value: String?): ProjectStatus =
+            entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: DRAFT
+    }
+}
+
 data class StudioProject(
     val id: String,
     val name: String,
     val studioType: StudioType,
     val lastOpenedMode: EditingMode,
+    val status: ProjectStatus = ProjectStatus.DRAFT,
     val manifest: ProjectManifest,
     val thumbnailUri: String?,
     val createdAtMillis: Long,

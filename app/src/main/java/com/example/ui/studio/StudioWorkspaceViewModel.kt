@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.capabilities.AndroidDeviceCapabilityDetector
 import com.example.data.local.preferences.StudioPreferencesRepository
 import com.example.data.local.preferences.StudioSettings
+import com.example.data.repository.MediaImportResult
 import com.example.data.repository.MediaLibraryRepository
 import com.example.data.repository.ProjectRepository
 import com.example.domain.model.DeviceCapabilities
@@ -156,9 +157,18 @@ class StudioWorkspaceViewModel(
     fun importAndLinkMedia(uri: Uri, mediaType: MediaType) {
         val projectId = selectedProjectIdFlow.value ?: return
         viewModelScope.launch {
-            val asset = mediaLibraryRepository.importMediaUri(uri, mediaType)
-            projectRepository.linkAssetToProject(projectId, asset)
-            statusMessageFlow.value = "Imported & linked '${asset.displayName}'."
+            when (val result = mediaLibraryRepository.importMediaUriSafe(uri, mediaType)) {
+                is MediaImportResult.Success -> {
+                    projectRepository.linkAssetToProject(projectId, result.asset)
+                    statusMessageFlow.value = "Imported & linked '${result.asset.displayName}'."
+                }
+                is MediaImportResult.UnsupportedType -> {
+                    statusMessageFlow.value = "Unsupported ${mediaType.label.lowercase()} format (${result.detectedMime})."
+                }
+                is MediaImportResult.Error -> {
+                    statusMessageFlow.value = "Import failed: ${result.message}"
+                }
+            }
         }
     }
 

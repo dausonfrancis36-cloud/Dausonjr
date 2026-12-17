@@ -7,10 +7,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.PermMedia
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.rounded.FolderCopy
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.PermMedia
@@ -47,6 +49,8 @@ import com.example.ui.home.HomeScreen
 import com.example.ui.home.HomeViewModel
 import com.example.ui.library.MediaLibraryScreen
 import com.example.ui.library.MediaLibraryViewModel
+import com.example.ui.projects.ProjectsScreen
+import com.example.ui.projects.ProjectsViewModel
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.settings.SettingsViewModel
 import com.example.ui.studio.StudioWorkspaceScreen
@@ -61,6 +65,9 @@ data class StudiosRoute(
     val studioTypeName: String = StudioType.VIDEO.name,
     val projectId: String? = null,
 )
+
+@Serializable
+data object ProjectsRoute
 
 @Serializable
 data object LibraryRoute
@@ -102,6 +109,14 @@ fun DausonAppRoot(
             testTag = "nav_studios",
             route = StudiosRoute(),
             isMatch = { it?.hasRoute<StudiosRoute>() == true },
+        ),
+        TopLevelDestination(
+            labelRes = R.string.nav_projects,
+            selectedIcon = Icons.Rounded.FolderCopy,
+            unselectedIcon = Icons.Outlined.FolderCopy,
+            testTag = "nav_projects",
+            route = ProjectsRoute,
+            isMatch = { it?.hasRoute<ProjectsRoute>() == true },
         ),
         TopLevelDestination(
             labelRes = R.string.nav_library,
@@ -213,6 +228,7 @@ fun DausonAppRoot(
                                     launchSingleTop = true
                                 }
                             },
+                            onOpenProjects = { navigateTopLevel(ProjectsRoute) },
                             onOpenMediaLibrary = { navigateTopLevel(LibraryRoute) },
                             onOpenSettings = { navigateTopLevel(SettingsRoute) },
                             onSelectMode = homeViewModel::selectEditingMode,
@@ -258,6 +274,40 @@ fun DausonAppRoot(
                         )
                     }
 
+                    composable<ProjectsRoute> {
+                        val projectsViewModel: ProjectsViewModel = viewModel(
+                            factory = DausonViewModelFactory(appContainer),
+                        )
+                        val state by projectsViewModel.uiState.collectAsStateWithLifecycle()
+                        ProjectsScreen(
+                            state = state,
+                            onReturnHome = { navigateTopLevel(HomeRoute) },
+                            onOpenProject = { studio, projectId ->
+                                navController.navigate(
+                                    StudiosRoute(
+                                        studioTypeName = studio.name,
+                                        projectId = projectId,
+                                    )
+                                )
+                            },
+                            onSelectStudioFilter = projectsViewModel::setStudioFilter,
+                            onSelectStatusFilter = projectsViewModel::setStatusFilter,
+                            onCreateProject = { name, studioType, width, height, fps, useProxy ->
+                                projectsViewModel.createProject(name, studioType, width, height, fps, useProxy) { created ->
+                                    navController.navigate(
+                                        StudiosRoute(
+                                            studioTypeName = created.studioType.name,
+                                            projectId = created.id,
+                                        )
+                                    )
+                                }
+                            },
+                            onUpdateStatus = projectsViewModel::updateStatus,
+                            onRenameProject = projectsViewModel::renameProject,
+                            onDeleteProject = projectsViewModel::deleteProject,
+                        )
+                    }
+
                     composable<LibraryRoute> {
                         val libraryViewModel: MediaLibraryViewModel = viewModel(
                             factory = DausonViewModelFactory(appContainer),
@@ -267,6 +317,7 @@ fun DausonAppRoot(
                             state = state,
                             onSelectFilter = libraryViewModel::setFilter,
                             onImportMedia = libraryViewModel::importMedia,
+                            onImportCancelled = libraryViewModel::onImportCancelled,
                             onRelinkMedia = libraryViewModel::relinkMedia,
                             onVerifyLinks = libraryViewModel::verifyAllLinks,
                             onDeleteAsset = libraryViewModel::deleteAsset,

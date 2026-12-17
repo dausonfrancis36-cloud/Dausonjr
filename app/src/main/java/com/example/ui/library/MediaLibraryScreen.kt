@@ -70,6 +70,7 @@ fun MediaLibraryScreen(
     state: MediaLibraryUiState,
     onSelectFilter: (MediaType?) -> Unit,
     onImportMedia: (android.net.Uri, MediaType) -> Unit,
+    onImportCancelled: () -> Unit,
     onRelinkMedia: (String, android.net.Uri) -> Unit,
     onVerifyLinks: () -> Unit,
     onDeleteAsset: (String) -> Unit,
@@ -81,15 +82,21 @@ fun MediaLibraryScreen(
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
-        onResult = { uri -> uri?.let { onImportMedia(it, MediaType.PHOTO) } },
+        onResult = { uri ->
+            if (uri != null) onImportMedia(uri, MediaType.PHOTO) else onImportCancelled()
+        },
     )
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
-        onResult = { uri -> uri?.let { onImportMedia(it, MediaType.VIDEO) } },
+        onResult = { uri ->
+            if (uri != null) onImportMedia(uri, MediaType.VIDEO) else onImportCancelled()
+        },
     )
     val audioPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
-        onResult = { uri -> uri?.let { onImportMedia(it, MediaType.AUDIO) } },
+        onResult = { uri ->
+            if (uri != null) onImportMedia(uri, MediaType.AUDIO) else onImportCancelled()
+        },
     )
 
     val relinkVisualPicker = rememberLauncherForActivityResult(

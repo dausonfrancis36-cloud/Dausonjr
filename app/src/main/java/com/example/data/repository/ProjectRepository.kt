@@ -10,6 +10,7 @@ import com.example.domain.model.EditingMode
 import com.example.domain.model.MediaAsset
 import com.example.domain.model.MediaType
 import com.example.domain.model.ProjectManifest
+import com.example.domain.model.ProjectStatus
 import com.example.domain.model.StudioProject
 import com.example.domain.model.StudioType
 import kotlinx.coroutines.flow.Flow
@@ -78,6 +79,7 @@ class ProjectRepository(
             updatedAtMillis = now,
             lastAutosavedAtMillis = now,
             isRecoveredDraft = false,
+            status = ProjectStatus.DRAFT.name,
         )
 
         projectDao.upsertProject(entity)
@@ -94,6 +96,14 @@ class ProjectRepository(
             updatedAtMillis = System.currentTimeMillis(),
         )
         projectDao.updateProject(updated)
+    }
+
+    suspend fun updateProjectStatus(projectId: String, status: ProjectStatus) {
+        projectDao.updateProjectStatus(
+            projectId = projectId,
+            status = status.name,
+            updatedAtMillis = System.currentTimeMillis(),
+        )
     }
 
     suspend fun saveProjectManifest(
@@ -175,6 +185,7 @@ class ProjectRepository(
             name = name,
             studioType = StudioType.fromStorageKey(studioType),
             lastOpenedMode = EditingMode.fromStorageKey(lastOpenedMode),
+            status = ProjectStatus.fromStorageKey(status),
             manifest = decodedManifest,
             thumbnailUri = thumbnailUri,
             createdAtMillis = createdAtMillis,

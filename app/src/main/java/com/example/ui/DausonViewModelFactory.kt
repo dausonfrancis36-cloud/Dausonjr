@@ -6,6 +6,7 @@ import com.example.di.AppContainer
 import com.example.domain.model.StudioType
 import com.example.ui.home.HomeViewModel
 import com.example.ui.library.MediaLibraryViewModel
+import com.example.ui.projects.ProjectsViewModel
 import com.example.ui.settings.SettingsViewModel
 import com.example.ui.studio.StudioWorkspaceViewModel
 
@@ -32,6 +33,11 @@ class DausonViewModelFactory(
         ) as T
         modelClass.isAssignableFrom(MediaLibraryViewModel::class.java) -> MediaLibraryViewModel(
             mediaLibraryRepository = container.mediaLibraryRepository,
+        ) as T
+        modelClass.isAssignableFrom(ProjectsViewModel::class.java) -> ProjectsViewModel(
+            projectRepository = container.projectRepository,
+            preferencesRepository = container.preferencesRepository,
+            capabilityDetector = container.capabilityDetector,
         ) as T
         modelClass.isAssignableFrom(SettingsViewModel::class.java) -> SettingsViewModel(
             preferencesRepository = container.preferencesRepository,
