@@ -1,0 +1,540 @@
+package com.example.ui.photo
+
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.PhotoSizeSelectLarge
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.domain.capabilities.FeatureGate
+import com.example.domain.capabilities.StudioFeature
+import com.example.domain.model.PhotoExportFormat
+import com.example.ui.components.StudioBadge
+import com.example.ui.components.modeAccentColor
+import com.example.ui.theme.LocalStudioColors
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PhotoEditorScreen(
+    state: PhotoEditorUiState,
+    viewModel: PhotoEditorViewModel,
+    onNavigateBack: () -> Unit,
+    onOpenModeSelection: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    BackHandler { onNavigateBack() }
+
+    var showExportDialog by remember { mutableStateOf(false) }
+    var pendingSafFormat by remember { mutableStateOf(PhotoExportFormat.JPEG) }
+    var pendingSafQuality by remember { mutableIntStateOf(92) }
+    var pendingSafName by remember { mutableStateOf("dauson_photo_edited") }
+
+    LaunchedEffect(state.lastExportSuccess) {
+        if (state.lastExportSuccess != null) {
+            showExportDialog = false
+            viewModel.clearLastExportSuccess()
+        }
+    }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = { uri ->
+            if (uri != null) viewModel.importPhotoFromPicker(uri) else viewModel.onImportCancelled()
+        },
+    )
+
+    val safDocumentPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri ->
+            if (uri != null) viewModel.importPhotoFromPicker(uri) else viewModel.onImportCancelled()
+        },
+    )
+
+    val exportSaveAsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("image/*"),
+        onResult = { uri ->
+            if (uri != null) {
+                val displayName = "${pendingSafName}.${pendingSafFormat.extension}"
+                viewModel.exportToDocumentUri(
+                    targetUri = uri,
+                    displayName = displayName,
+                    format = pendingSafFormat,
+                    quality = pendingSafQuality,
+                )
+            } else {
+                viewModel.onImportCancelled()
+            }
+        },
+    )
+
+    val studioColors = LocalStudioColors.current
+    val currentMode = state.settings.editingMode
+    val modeAccent = modeAccentColor(currentMode)
+    val hasPhoto = state.previewBitmap != null
+
+    val cropUnlocked = FeatureGate.hasModeAccess(StudioFeature.PHOTO_CROP_ROTATE, currentMode)
+    val adjustUnlocked = FeatureGate.hasModeAccess(StudioFeature.PHOTO_BASIC_ADJUSTMENTS, currentMode)
+    val upcomingPhotoCount = state.featureAccessList.count { it.unlockedByMode && !it.implementedInCurrentBuild }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Top Editor Bar
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                IconButton(
+                    onClick = onNavigateBack,
+                    modifier = Modifier.testTag("photo_back_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = stringResource(R.string.cd_back),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = state.activeProject?.name ?: stringResource(R.string.photo_editor_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            onClick = onOpenModeSelection,
+                            shape = MaterialTheme.shapes.extraSmall,
+                            color = modeAccent.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, modeAccent.copy(alpha = 0.4f)),
+                            modifier = Modifier.testTag("photo_mode_badge"),
+                        ) {
+                            Text(
+                                text = currentMode.title.uppercase(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = modeAccent,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                        if (state.hasUnsavedChanges) {
+                            Text(
+                                text = "Unsaved edits",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = studioColors.warningAccent,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = viewModel::undo,
+                    enabled = hasPhoto && state.canUndo,
+                    modifier = Modifier.testTag("photo_undo_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Undo,
+                        contentDescription = stringResource(R.string.photo_undo),
+                    )
+                }
+                IconButton(
+                    onClick = viewModel::redo,
+                    enabled = hasPhoto && state.canRedo,
+                    modifier = Modifier.testTag("photo_redo_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Redo,
+                        contentDescription = stringResource(R.string.photo_redo),
+                    )
+                }
+                IconButton(
+                    onClick = viewModel::resetAllAdjustments,
+                    enabled = hasPhoto && state.editState.hasVisualAdjustments,
+                    modifier = Modifier.testTag("photo_reset_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.RestartAlt,
+                        contentDescription = stringResource(R.string.photo_reset),
+                    )
+                }
+                IconButton(
+                    onClick = viewModel::saveProject,
+                    enabled = hasPhoto && state.activeProject != null,
+                    modifier = Modifier.testTag("photo_save_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Save,
+                        contentDescription = stringResource(R.string.photo_save),
+                    )
+                }
+                Button(
+                    onClick = { showExportDialog = true },
+                    enabled = hasPhoto && !state.isExporting,
+                    modifier = Modifier.testTag("photo_export_button"),
+                ) {
+                    Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(4.dp))
+                    Text(stringResource(R.string.photo_export))
+                }
+            }
+        }
+
+        // Error or Confirmation Status Banner
+        state.errorMessage?.let { err ->
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                shape = MaterialTheme.shapes.small,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("photo_error_banner"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = viewModel::clearFeedback) { Text("Dismiss") }
+                }
+            }
+        }
+
+        state.statusMessage?.let { msg ->
+            Surface(
+                color = studioColors.photoContainer.copy(alpha = 0.65f),
+                shape = MaterialTheme.shapes.small,
+                border = BorderStroke(1.dp, studioColors.photoAccent.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("photo_status_banner"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = studioColors.photoAccent)
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = viewModel::clearFeedback) { Text("OK") }
+                }
+            }
+        }
+
+        // Responsive Workspace Body
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
+            val isWideWorkspace = maxWidth >= 780.dp
+
+            val launchPicker = {
+                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
+            val launchSaf = {
+                safDocumentPicker.launch(arrayOf("image/jpeg", "image/png", "image/webp", "image/*"))
+            }
+
+            if (isWideWorkspace) {
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    PhotoPreviewStage(
+                        state = state,
+                        onPickPhotoPicker = launchPicker,
+                        onPickSafDocument = launchSaf,
+                        onSelectLibraryPhoto = viewModel::loadExistingLibraryPhoto,
+                        onToggleCompareOriginal = viewModel::togglePreviewOriginal,
+                        onUpdateCropLive = viewModel::updateCropLive,
+                        onCommitDraft = viewModel::commitCurrentDraft,
+                        modifier = Modifier
+                            .weight(1.35f)
+                            .fillMaxHeight(),
+                    )
+
+                    PhotoInspectorContainer(
+                        state = state,
+                        hasPhoto = hasPhoto,
+                        cropUnlocked = cropUnlocked,
+                        adjustUnlocked = adjustUnlocked,
+                        upcomingPhotoCount = upcomingPhotoCount,
+                        viewModel = viewModel,
+                        onPickPhotoPicker = launchPicker,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    )
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    PhotoPreviewStage(
+                        state = state,
+                        onPickPhotoPicker = launchPicker,
+                        onPickSafDocument = launchSaf,
+                        onSelectLibraryPhoto = viewModel::loadExistingLibraryPhoto,
+                        onToggleCompareOriginal = viewModel::togglePreviewOriginal,
+                        onUpdateCropLive = viewModel::updateCropLive,
+                        onCommitDraft = viewModel::commitCurrentDraft,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    )
+
+                    PhotoInspectorContainer(
+                        state = state,
+                        hasPhoto = hasPhoto,
+                        cropUnlocked = cropUnlocked,
+                        adjustUnlocked = adjustUnlocked,
+                        upcomingPhotoCount = upcomingPhotoCount,
+                        viewModel = viewModel,
+                        onPickPhotoPicker = launchPicker,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+    }
+
+    if (showExportDialog) {
+        PhotoExportDialog(
+            defaultFileName = state.editState.sourceDisplayName.ifBlank {
+                state.activeProject?.name ?: "dauson_photo"
+            },
+            outputWidth = state.outputWidth.takeIf { it > 0 } ?: state.previewWidth,
+            outputHeight = state.outputHeight.takeIf { it > 0 } ?: state.previewHeight,
+            isExporting = state.isExporting,
+            exportProgress = state.exportProgress,
+            exportStageLabel = state.exportStageLabel,
+            onDismiss = { showExportDialog = false },
+            onExportToGallery = { format, quality, fileName ->
+                viewModel.exportToGallery(format, quality, fileName)
+            },
+            onLaunchSaveAsPicker = { format, quality, fileName ->
+                pendingSafFormat = format
+                pendingSafQuality = quality
+                pendingSafName = fileName.trim().ifBlank { "dauson_photo_edited" }
+                exportSaveAsLauncher.launch("${pendingSafName}.${format.extension}")
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PhotoInspectorContainer(
+    state: PhotoEditorUiState,
+    hasPhoto: Boolean,
+    cropUnlocked: Boolean,
+    adjustUnlocked: Boolean,
+    upcomingPhotoCount: Int,
+    viewModel: PhotoEditorViewModel,
+    onPickPhotoPicker: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(12.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    PhotoToolTab.entries.forEach { tab ->
+                        val icon = when (tab) {
+                            PhotoToolTab.CROP -> Icons.Rounded.Crop
+                            PhotoToolTab.ADJUST -> Icons.Rounded.Tune
+                            PhotoToolTab.FILTERS -> Icons.Rounded.AutoFixHigh
+                            PhotoToolTab.RESIZE -> Icons.Rounded.PhotoSizeSelectLarge
+                        }
+                        FilterChip(
+                            selected = state.activeTab == tab,
+                            onClick = { viewModel.selectTab(tab) },
+                            leadingIcon = {
+                                Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text(tab.label) },
+                            modifier = Modifier.testTag("photo_tab_${tab.name.lowercase()}"),
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            if (!hasPhoto) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Load a JPEG, PNG, or WebP photo to unlock controls.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onPickPhotoPicker) { Text("Import") }
+                }
+            } else {
+                when (state.activeTab) {
+                    PhotoToolTab.CROP -> if (cropUnlocked) {
+                        CropAndTransformPanel(
+                            editState = state.editState,
+                            onSelectAspect = viewModel::selectCropAspectPreset,
+                            onRotateLeft = viewModel::rotateLeft90,
+                            onRotateRight = viewModel::rotateRight90,
+                            onFlipHorizontal = viewModel::toggleFlipHorizontal,
+                            onStraightenLive = viewModel::updateStraightenLive,
+                            onCommitDraft = viewModel::commitCurrentDraft,
+                            onResetCrop = viewModel::resetCrop,
+                        )
+                    }
+
+                    PhotoToolTab.ADJUST -> if (adjustUnlocked) {
+                        ColorAdjustmentsPanel(
+                            editState = state.editState,
+                            onBrightnessLive = viewModel::updateBrightnessLive,
+                            onContrastLive = viewModel::updateContrastLive,
+                            onSaturationLive = viewModel::updateSaturationLive,
+                            onWarmthLive = viewModel::updateWarmthLive,
+                            onTintLive = viewModel::updateTintLive,
+                            onCommitDraft = viewModel::commitCurrentDraft,
+                        )
+                    }
+
+                    PhotoToolTab.FILTERS -> if (adjustUnlocked) {
+                        FiltersPanel(
+                            editState = state.editState,
+                            onSelectFilter = viewModel::selectFilter,
+                            onStrengthLive = viewModel::updateFilterStrengthLive,
+                            onCommitDraft = viewModel::commitCurrentDraft,
+                        )
+                    }
+
+                    PhotoToolTab.RESIZE -> if (cropUnlocked) {
+                        ResizePanel(
+                            editState = state.editState,
+                            outputWidth = state.outputWidth.takeIf { it > 0 } ?: state.previewWidth,
+                            outputHeight = state.outputHeight.takeIf { it > 0 } ?: state.previewHeight,
+                            onApplyScalePercent = viewModel::applyResizeScalePercent,
+                            onApplyMaxEdge = viewModel::applyResizeMaxEdge,
+                            onApplyCustom = viewModel::applyCustomResize,
+                            onResetResize = viewModel::resetResize,
+                        )
+                    }
+                }
+            }
+
+            if (upcomingPhotoCount > 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "$upcomingPhotoCount additional ${state.settings.editingMode.title} module(s) reserved for future phases",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    StudioBadge(
+                        text = "PHASE 3 MVP",
+                        accentColor = LocalStudioColors.current.photoAccent,
+                        containerColor = LocalStudioColors.current.photoContainer,
+                    )
+                }
+            }
+        }
+    }
+}

@@ -51,6 +51,8 @@ import com.example.ui.library.MediaLibraryScreen
 import com.example.ui.library.MediaLibraryViewModel
 import com.example.ui.modes.ModeSelectionScreen
 import com.example.ui.modes.ModeSelectionViewModel
+import com.example.ui.photo.PhotoEditorScreen
+import com.example.ui.photo.PhotoEditorViewModel
 import com.example.ui.projects.ProjectsScreen
 import com.example.ui.projects.ProjectsViewModel
 import com.example.ui.settings.SettingsScreen
@@ -65,6 +67,11 @@ data object HomeRoute
 @Serializable
 data class StudiosRoute(
     val studioTypeName: String = StudioType.VIDEO.name,
+    val projectId: String? = null,
+)
+
+@Serializable
+data class PhotoEditorRoute(
     val projectId: String? = null,
 )
 
@@ -113,7 +120,9 @@ fun DausonAppRoot(
             unselectedIcon = Icons.Outlined.Layers,
             testTag = "nav_studios",
             route = StudiosRoute(),
-            isMatch = { it?.hasRoute<StudiosRoute>() == true },
+            isMatch = {
+                it?.hasRoute<StudiosRoute>() == true || it?.hasRoute<PhotoEditorRoute>() == true
+            },
         ),
         TopLevelDestination(
             labelRes = R.string.nav_projects,
@@ -223,16 +232,22 @@ fun DausonAppRoot(
                         HomeScreen(
                             state = state,
                             onOpenStudio = { studio, projectId ->
-                                navController.navigate(
-                                    StudiosRoute(
-                                        studioTypeName = studio.name,
-                                        projectId = projectId,
-                                    )
-                                ) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
+                                if (studio == StudioType.PHOTO) {
+                                    navController.navigate(PhotoEditorRoute(projectId = projectId)) {
+                                        launchSingleTop = true
                                     }
-                                    launchSingleTop = true
+                                } else {
+                                    navController.navigate(
+                                        StudiosRoute(
+                                            studioTypeName = studio.name,
+                                            projectId = projectId,
+                                        )
+                                    ) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                    }
                                 }
                             },
                             onOpenProjects = { navigateTopLevel(ProjectsRoute) },
@@ -246,12 +261,18 @@ fun DausonAppRoot(
                             onSelectMode = homeViewModel::selectEditingMode,
                             onCreateProject = { name, studioType, width, height, fps, useProxy ->
                                 homeViewModel.createProject(name, studioType, width, height, fps, useProxy) { created ->
-                                    navController.navigate(
-                                        StudiosRoute(
-                                            studioTypeName = created.studioType.name,
-                                            projectId = created.id,
+                                    if (created.studioType == StudioType.PHOTO) {
+                                        navController.navigate(PhotoEditorRoute(projectId = created.id)) {
+                                            launchSingleTop = true
+                                        }
+                                    } else {
+                                        navController.navigate(
+                                            StudiosRoute(
+                                                studioTypeName = created.studioType.name,
+                                                projectId = created.id,
+                                            )
                                         )
-                                    )
+                                    }
                                 }
                             },
                             onRenameProject = homeViewModel::renameProject,
@@ -283,12 +304,44 @@ fun DausonAppRoot(
                                     launchSingleTop = true
                                 }
                             },
+                            onOpenPhotoEditor = { projectId ->
+                                navController.navigate(PhotoEditorRoute(projectId = projectId)) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onCreateProject = workspaceViewModel::createProjectAndOpen,
                             onImportAndLinkMedia = workspaceViewModel::importAndLinkMedia,
                             onLinkExistingAsset = workspaceViewModel::linkExistingAsset,
                             onUnlinkAsset = workspaceViewModel::unlinkAsset,
                             onSaveSnapshot = workspaceViewModel::saveProjectSnapshot,
                             onClearStatus = workspaceViewModel::clearStatusMessage,
+                        )
+                    }
+
+                    composable<PhotoEditorRoute> { entry ->
+                        val args = entry.toRoute<PhotoEditorRoute>()
+                        val photoViewModel: PhotoEditorViewModel = viewModel(
+                            key = "photo_editor_${args.projectId ?: "new"}",
+                            factory = DausonViewModelFactory(
+                                container = appContainer,
+                                initialProjectId = args.projectId,
+                                initialStudioType = StudioType.PHOTO,
+                            ),
+                        )
+                        val state by photoViewModel.uiState.collectAsStateWithLifecycle()
+                        PhotoEditorScreen(
+                            state = state,
+                            viewModel = photoViewModel,
+                            onNavigateBack = {
+                                if (!navController.popBackStack()) {
+                                    navigateTopLevel(HomeRoute)
+                                }
+                            },
+                            onOpenModeSelection = {
+                                navController.navigate(ModeSelectionRoute) {
+                                    launchSingleTop = true
+                                }
+                            },
                         )
                     }
 
@@ -301,23 +354,35 @@ fun DausonAppRoot(
                             state = state,
                             onReturnHome = { navigateTopLevel(HomeRoute) },
                             onOpenProject = { studio, projectId ->
-                                navController.navigate(
-                                    StudiosRoute(
-                                        studioTypeName = studio.name,
-                                        projectId = projectId,
+                                if (studio == StudioType.PHOTO) {
+                                    navController.navigate(PhotoEditorRoute(projectId = projectId)) {
+                                        launchSingleTop = true
+                                    }
+                                } else {
+                                    navController.navigate(
+                                        StudiosRoute(
+                                            studioTypeName = studio.name,
+                                            projectId = projectId,
+                                        )
                                     )
-                                )
+                                }
                             },
                             onSelectStudioFilter = projectsViewModel::setStudioFilter,
                             onSelectStatusFilter = projectsViewModel::setStatusFilter,
                             onCreateProject = { name, studioType, width, height, fps, useProxy ->
                                 projectsViewModel.createProject(name, studioType, width, height, fps, useProxy) { created ->
-                                    navController.navigate(
-                                        StudiosRoute(
-                                            studioTypeName = created.studioType.name,
-                                            projectId = created.id,
+                                    if (created.studioType == StudioType.PHOTO) {
+                                        navController.navigate(PhotoEditorRoute(projectId = created.id)) {
+                                            launchSingleTop = true
+                                        }
+                                    } else {
+                                        navController.navigate(
+                                            StudiosRoute(
+                                                studioTypeName = created.studioType.name,
+                                                projectId = created.id,
+                                            )
                                         )
-                                    )
+                                    }
                                 }
                             },
                             onUpdateStatus = projectsViewModel::updateStatus,

@@ -57,18 +57,20 @@ object FeatureGate {
         StudioToolDescriptor(
             feature = StudioFeature.PHOTO_CROP_ROTATE,
             title = "Crop, Rotate & Resize",
-            description = "Aspect presets, freeform crop, 90°/fine rotation, and export sizing.",
+            description = "Aspect presets, freeform crop, 90°/straighten rotation, flip, and resize.",
             studioType = StudioType.PHOTO,
             requiredMode = EditingMode.STANDARD,
             targetPhaseLabel = "Phase 3 · Photo MVP",
+            isAvailableNow = true,
         ),
         StudioToolDescriptor(
             feature = StudioFeature.PHOTO_BASIC_ADJUSTMENTS,
-            title = "Brightness, Contrast & Saturation",
-            description = "Core tonal sliders and basic creative filter presets.",
+            title = "Color Adjustments & Filters",
+            description = "Brightness, contrast, saturation, warmth, tint, and creative filter presets.",
             studioType = StudioType.PHOTO,
             requiredMode = EditingMode.STANDARD,
             targetPhaseLabel = "Phase 3 · Photo MVP",
+            isAvailableNow = true,
         ),
         StudioToolDescriptor(
             feature = StudioFeature.PHOTO_TEXT_OVERLAYS,
@@ -76,7 +78,8 @@ object FeatureGate {
             description = "Clean typographic callouts and simple graphic stamps.",
             studioType = StudioType.PHOTO,
             requiredMode = EditingMode.STANDARD,
-            targetPhaseLabel = "Phase 3 · Photo MVP",
+            targetPhaseLabel = "Phase 4 · Photo Expansion",
+            isAvailableNow = false,
         ),
 
         // PHOTO STUDIO — PROFESSIONAL

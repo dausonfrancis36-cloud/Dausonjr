@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Movie
@@ -91,6 +92,7 @@ fun StudioWorkspaceScreen(
     onCloseProject: () -> Unit,
     onSelectMode: (EditingMode) -> Unit,
     onOpenModeSelection: () -> Unit,
+    onOpenPhotoEditor: (String?) -> Unit = {},
     onCreateProject: (
         name: String,
         studioType: StudioType,
@@ -279,17 +281,36 @@ fun StudioWorkspaceScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Button(
-                                onClick = { showNewProjectDialog = true },
-                                modifier = Modifier.testTag("studio_create_project_button"),
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Add,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.size(6.dp))
-                                Text("New ${state.activeStudio.shortTag} Project")
+                                Button(
+                                    onClick = { showNewProjectDialog = true },
+                                    modifier = Modifier.testTag("studio_create_project_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.size(6.dp))
+                                    Text("New ${state.activeStudio.shortTag} Project")
+                                }
+                                if (state.activeStudio == StudioType.PHOTO) {
+                                    FilledTonalButton(
+                                        onClick = { onOpenPhotoEditor(null) },
+                                        modifier = Modifier.testTag("studio_open_photo_editor_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PhotoLibrary,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(modifier = Modifier.size(6.dp))
+                                        Text("Open Photo Editor")
+                                    }
+                                }
                             }
                         }
                     }
@@ -386,6 +407,17 @@ fun StudioWorkspaceScreen(
                                     )
                                     Spacer(modifier = Modifier.size(6.dp))
                                     Text("Autosave")
+                                }
+                            }
+
+                            if (activeProject.studioType == StudioType.PHOTO) {
+                                Button(
+                                    onClick = { onOpenPhotoEditor(activeProject.id) },
+                                    modifier = Modifier.testTag("workspace_open_photo_editor_button"),
+                                ) {
+                                    Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.size(6.dp))
+                                    Text("Launch Photo Editor")
                                 }
                             }
 
@@ -738,7 +770,11 @@ private fun StudioToolRoadmapRow(
             verticalAlignment = Alignment.Top,
         ) {
             Icon(
-                imageVector = if (unlockedByMode) Icons.Rounded.Schedule else Icons.Rounded.Lock,
+                imageVector = when {
+                    !unlockedByMode -> Icons.Rounded.Lock
+                    tool.isAvailableNow -> Icons.Rounded.CheckCircle
+                    else -> Icons.Rounded.Schedule
+                },
                 contentDescription = null,
                 tint = if (unlockedByMode) accent else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
@@ -762,7 +798,11 @@ private fun StudioToolRoadmapRow(
                         modifier = Modifier.weight(1f),
                     )
                     StudioBadge(
-                        text = tool.targetPhaseLabel.uppercase(),
+                        text = when {
+                            !unlockedByMode -> "REQUIRES ${tool.requiredMode.title.uppercase()}"
+                            tool.isAvailableNow -> "ACTIVE · ${tool.targetPhaseLabel.uppercase()}"
+                            else -> tool.targetPhaseLabel.uppercase()
+                        },
                         accentColor = if (unlockedByMode) accent else MaterialTheme.colorScheme.onSurfaceVariant,
                         containerColor = if (unlockedByMode) {
                             accent.copy(alpha = 0.12f)

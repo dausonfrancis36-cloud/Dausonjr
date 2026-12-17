@@ -1,0 +1,227 @@
+package com.example
+
+import com.example.data.repository.MediaLibraryRepository
+import com.example.domain.capabilities.FeatureGate
+import com.example.domain.capabilities.StudioFeature
+import com.example.domain.model.CropAspectPreset
+import com.example.domain.model.EditingMode
+import com.example.domain.model.MediaType
+import com.example.domain.model.NormalizedCropRect
+import com.example.domain.model.PhotoEditState
+import com.example.domain.model.PhotoExportFormat
+import com.example.domain.model.PhotoFilterPreset
+import com.example.domain.model.ProjectManifest
+import com.example.domain.model.StudioType
+import com.example.domain.photo.PhotoColorMath
+import com.example.domain.photo.PhotoEditHistory
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class Phase3PhotoStudioTest {
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    @Test
+    fun `photo import MIME validation accepts JPEG PNG WebP and rejects invalid formats`() {
+        assertTrue(MediaLibraryRepository.isSupportedMimeType("image/jpeg", MediaType.PHOTO))
+        assertTrue(MediaLibraryRepository.isSupportedMimeType("image/png", MediaType.PHOTO))
+        assertTrue(MediaLibraryRepository.isSupportedMimeType("image/webp", MediaType.PHOTO))
+        assertFalse(MediaLibraryRepository.isSupportedMimeType("application/pdf", MediaType.PHOTO))
+        assertFalse(MediaLibraryRepository.isSupportedMimeType("video/mp4", MediaType.PHOTO))
+        assertFalse(MediaLibraryRepository.isSupportedMimeType("audio/mpeg", MediaType.PHOTO))
+    }
+
+    @Test
+    fun `inSampleSize protects memory on large 12MP and 48MP images`() {
+        // 12MP camera image (4000x3000) targeting 1440px preview -> sample 2
+        val sample12Mp = PhotoColorMath.calculateInSampleSize(4000, 3000, 1440)
+        assertTrue(sample12Mp >= 2)
+
+        // 48MP camera image (8000x6000) targeting 1080px proxy preview -> sample 4
+        val sample48Mp = PhotoColorMath.calculateInSampleSize(8000, 6000, 1080)
+        assertTrue(sample48Mp >= 4)
+
+        // Small image (800x600) keeps sample 1
+        assertEquals(1, PhotoColorMath.calculateInSampleSize(800, 600, 1440))
+    }
+
+    @Test
+    fun `crop aspect presets and clamping maintain valid normalized coordinates`() {
+        val squareFromLandscape = PhotoColorMath.applyAspectPresetCrop(
+            preset = CropAspectPreset.SQUARE_1_1,
+            orientedWidth = 1600,
+            orientedHeight = 800,
+        )
+        assertEquals(0.25f, squareFromLandscape.left, 0.001f)
+        assertEquals(0.75f, squareFromLandscape.right, 0.001f)
+        assertEquals(0f, squareFromLandscape.top, 0.001f)
+        assertEquals(1f, squareFromLandscape.bottom, 0.001f)
+
+        val clamped = PhotoColorMath.clampCropRect(left = -0.2f, top = 0.99f, right = 1.5f, bottom = 1.2f)
+        assertTrue(clamped.left >= 0f)
+        assertTrue(clamped.right <= 1f)
+        assertTrue(clamped.right - clamped.left >= 0.0625f)
+        assertTrue(clamped.bottom - clamped.top >= 0.0625f)
+    }
+
+    @Test
+    fun `rotation crop and resize compute accurate non-destructive output dimensions`() {
+        val base = PhotoEditState(
+            sourceUri = "content://media/photo/1",
+            sourceWidth = 4000,
+            sourceHeight = 3000,
+            rotationQuarterTurns = 1, // 90 deg -> 3000x4000
+            cropRect = NormalizedCropRect(left = 0f, top = 0f, right = 0.5f, bottom = 0.5f), // 1500x2000
+        )
+        val (croppedW, croppedH) = PhotoColorMath.computeTargetOutputDimensions(4000, 3000, base)
+        assertEquals(1500, croppedW)
+        assertEquals(2000, croppedH)
+
+        val resized = base.copy(resizeWidth = 750, resizeHeight = null)
+        val (outW, outH) = PhotoColorMath.computeTargetOutputDimensions(4000, 3000, resized)
+        assertEquals(750, outW)
+        assertEquals(1000, outH)
+    }
+
+    @Test
+    fun `color matrix reflects brightness contrast saturation warmth and filter strength`() {
+        val defaultMatrix = PhotoColorMath.buildColorMatrix(PhotoEditState())
+        assertEquals(1f, defaultMatrix[0], 0.0001f)
+        assertEquals(0f, defaultMatrix[4], 0.0001f)
+
+        val brightened = PhotoColorMath.buildColorMatrix(PhotoEditState(brightness = 0.5f))
+        assertTrue("Positive brightness must raise RGB offsets", brightened[4] > 0f && brightened[9] > 0f && brightened[14] > 0f)
+
+        val contrasted = PhotoColorMath.buildColorMatrix(PhotoEditState(contrast = 1.5f))
+        assertEquals(1.5f, contrasted[0], 0.001f)
+        assertTrue(contrasted[4] < 0f) // 128*(1-1.5) = -64
+
+        val desaturated = PhotoColorMath.buildColorMatrix(PhotoEditState(saturation = 0f))
+        assertEquals(0.213f, desaturated[0], 0.001f)
+        assertEquals(0.715f, desaturated[1], 0.001f)
+        assertEquals(0.072f, desaturated[2], 0.001f)
+
+        val warmed = PhotoColorMath.buildColorMatrix(PhotoEditState(warmth = 0.8f))
+        assertTrue("Positive warmth boosts red gain and lowers blue gain", warmed[0] > 1f && warmed[12] < 1f)
+
+        val monoHalf = PhotoColorMath.buildColorMatrix(
+            PhotoEditState(filter = PhotoFilterPreset.MONO, filterStrength = 0f)
+        )
+        assertEquals(1f, monoHalf[0], 0.001f)
+    }
+
+    @Test
+    fun `editing history supports reliable undo redo reset and clears redo on new edit`() {
+        val initial = PhotoEditState(
+            sourceAssetId = "asset-99",
+            sourceUri = "content://photos/99",
+            sourceDisplayName = "sunset.jpg",
+            sourceWidth = 1920,
+            sourceHeight = 1080,
+        )
+        val history = PhotoEditHistory(initialState = initial)
+        assertFalse(history.canUndo)
+        assertFalse(history.canRedo)
+
+        val step1 = initial.copy(brightness = 0.25f)
+        val step2 = step1.copy(filter = PhotoFilterPreset.VIVID)
+        history.record(step1)
+        history.record(step2)
+        assertEquals(2, history.undoCount)
+
+        val afterUndo1 = history.undo()
+        assertEquals(step1, afterUndo1)
+        assertTrue(history.canRedo)
+
+        val afterRedo = history.redo()
+        assertEquals(step2, afterRedo)
+
+        // Undo once and record new edit -> redo stack must clear
+        history.undo()
+        val branched = step1.copy(saturation = 1.4f)
+        history.record(branched)
+        assertFalse(history.canRedo)
+        assertEquals(branched, history.currentState)
+
+        // Reset adjustments keeps original source and can itself be undone
+        val reset = history.resetAdjustments()
+        assertNotNull(reset)
+        assertEquals(0f, reset!!.brightness, 0.001f)
+        assertEquals(1f, reset.saturation, 0.001f)
+        assertEquals("content://photos/99", reset.sourceUri)
+        assertEquals(branched, history.undo())
+    }
+
+    @Test
+    fun `project manifest saves and restores full non-destructive photo state`() {
+        val photoState = PhotoEditState(
+            sourceAssetId = "photo-1",
+            sourceUri = "content://media/external/images/42",
+            sourceDisplayName = "portrait.webp",
+            sourceWidth = 2400,
+            sourceHeight = 3200,
+            cropRect = NormalizedCropRect(0.1f, 0.1f, 0.9f, 0.9f, CropAspectPreset.RATIO_3_4),
+            rotationQuarterTurns = 3,
+            straightenDegrees = -4.5f,
+            flipHorizontal = true,
+            resizeWidth = 1200,
+            resizeHeight = 1600,
+            brightness = 0.15f,
+            contrast = 1.2f,
+            saturation = 1.15f,
+            warmth = 0.2f,
+            tint = -0.1f,
+            filter = PhotoFilterPreset.WARM_FILM,
+            filterStrength = 0.8f,
+        )
+        val manifest = ProjectManifest(
+            schemaVersion = ProjectManifest.CURRENT_SCHEMA_VERSION,
+            projectId = "proj-photo-1",
+            studioType = StudioType.PHOTO,
+            createdInMode = EditingMode.STANDARD,
+            targetWidth = 1200,
+            targetHeight = 1600,
+            targetFps = 0,
+            linkedAssetIds = listOf("photo-1"),
+            photoState = photoState,
+        )
+
+        val encoded = json.encodeToString(manifest)
+        val reopened = json.decodeFromString<ProjectManifest>(encoded)
+
+        assertEquals(manifest, reopened)
+        assertEquals(photoState, reopened.photoState)
+
+        // Legacy Phase 1/2 manifest without photoState still decodes cleanly
+        val legacyJson = """{"schemaVersion":1,"projectId":"old-1","studioType":"PHOTO"}"""
+        val legacy = json.decodeFromString<ProjectManifest>(legacyJson)
+        assertNull(legacy.photoState)
+    }
+
+    @Test
+    fun `feature gate integrates Phase 3 photo tools and keeps unfinished tools non-functional`() {
+        assertTrue(FeatureGate.getFeatureAccess(StudioFeature.PHOTO_CROP_ROTATE, EditingMode.STANDARD).isUsableNow)
+        assertTrue(FeatureGate.getFeatureAccess(StudioFeature.PHOTO_BASIC_ADJUSTMENTS, EditingMode.STANDARD).isUsableNow)
+        assertTrue(FeatureGate.getFeatureAccess(StudioFeature.PHOTO_CROP_ROTATE, EditingMode.PROFESSIONAL).isUsableNow)
+        assertTrue(FeatureGate.getFeatureAccess(StudioFeature.PHOTO_BASIC_ADJUSTMENTS, EditingMode.ADVANCED).isUsableNow)
+
+        // Unimplemented Pro/Adv photo tools must not report isUsableNow = true
+        assertFalse(FeatureGate.getFeatureAccess(StudioFeature.PHOTO_LAYERS_MASKS, EditingMode.ADVANCED).isUsableNow)
+        assertFalse(FeatureGate.getFeatureAccess(StudioFeature.PHOTO_CURVES_HSL, EditingMode.ADVANCED).isUsableNow)
+        assertFalse(FeatureGate.getFeatureAccess(StudioFeature.PHOTO_RAW_NONDESTRUCTIVE, EditingMode.ADVANCED).isUsableNow)
+
+        // Export formats cover JPEG, PNG, and WebP
+        assertEquals(
+            setOf("image/jpeg", "image/png", "image/webp"),
+            PhotoExportFormat.entries.map { it.mimeType }.toSet(),
+        )
+    }
+}

@@ -1,0 +1,104 @@
+package com.example.domain.model
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class CropAspectPreset(
+    val label: String,
+    val ratio: Float?,
+) {
+    FREE("Free", null),
+    SQUARE_1_1("1:1", 1f),
+    RATIO_4_3("4:3", 4f / 3f),
+    RATIO_16_9("16:9", 16f / 9f),
+    RATIO_3_4("3:4", 3f / 4f),
+    RATIO_9_16("9:16", 9f / 16f),
+}
+
+@Serializable
+enum class PhotoFilterPreset(
+    val label: String,
+) {
+    NONE("Original"),
+    VIVID("Vivid"),
+    WARM_FILM("Warm Film"),
+    COOL_MIST("Cool Mist"),
+    MONO("Mono"),
+    SEPIA("Sepia"),
+    CRISP_CONTRAST("Crisp"),
+}
+
+@Serializable
+enum class PhotoExportFormat(
+    val label: String,
+    val mimeType: String,
+    val extension: String,
+    val supportsQuality: Boolean,
+) {
+    JPEG("JPEG", "image/jpeg", "jpg", true),
+    PNG("PNG", "image/png", "png", false),
+    WEBP("WebP", "image/webp", "webp", true),
+}
+
+@Serializable
+data class NormalizedCropRect(
+    val left: Float = 0f,
+    val top: Float = 0f,
+    val right: Float = 1f,
+    val bottom: Float = 1f,
+    val aspectPreset: CropAspectPreset = CropAspectPreset.FREE,
+) {
+    val widthFraction: Float get() = (right - left).coerceIn(0.05f, 1f)
+    val heightFraction: Float get() = (bottom - top).coerceIn(0.05f, 1f)
+    val isFullFrame: Boolean
+        get() = left <= 0.001f && top <= 0.001f && right >= 0.999f && bottom >= 0.999f
+}
+
+/**
+ * Pure non-destructive parameter snapshot for a Photo Studio edit session.
+ * Never mutates or copies pixel buffers in the history stack.
+ */
+@Serializable
+data class PhotoEditState(
+    val sourceAssetId: String? = null,
+    val sourceUri: String? = null,
+    val sourceDisplayName: String = "",
+    val sourceWidth: Int = 0,
+    val sourceHeight: Int = 0,
+    val cropRect: NormalizedCropRect = NormalizedCropRect(),
+    val rotationQuarterTurns: Int = 0,
+    val straightenDegrees: Float = 0f,
+    val flipHorizontal: Boolean = false,
+    val resizeWidth: Int? = null,
+    val resizeHeight: Int? = null,
+    val resizeLockAspect: Boolean = true,
+    val brightness: Float = 0f,
+    val contrast: Float = 1f,
+    val saturation: Float = 1f,
+    val warmth: Float = 0f,
+    val tint: Float = 0f,
+    val filter: PhotoFilterPreset = PhotoFilterPreset.NONE,
+    val filterStrength: Float = 1f,
+) {
+    val hasVisualAdjustments: Boolean
+        get() = !cropRect.isFullFrame ||
+            (rotationQuarterTurns % 4) != 0 ||
+            kotlin.math.abs(straightenDegrees) > 0.05f ||
+            flipHorizontal ||
+            resizeWidth != null ||
+            resizeHeight != null ||
+            kotlin.math.abs(brightness) > 0.005f ||
+            kotlin.math.abs(contrast - 1f) > 0.005f ||
+            kotlin.math.abs(saturation - 1f) > 0.005f ||
+            kotlin.math.abs(warmth) > 0.005f ||
+            kotlin.math.abs(tint) > 0.005f ||
+            (filter != PhotoFilterPreset.NONE && filterStrength > 0.005f)
+
+    fun resetEditsPreservingSource(): PhotoEditState = PhotoEditState(
+        sourceAssetId = sourceAssetId,
+        sourceUri = sourceUri,
+        sourceDisplayName = sourceDisplayName,
+        sourceWidth = sourceWidth,
+        sourceHeight = sourceHeight,
+    )
+}

@@ -1,0 +1,984 @@
+package com.example.ui.photo
+
+import android.os.Build
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.RotateLeft
+import androidx.compose.material.icons.automirrored.rounded.RotateRight
+import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Compare
+import androidx.compose.material.icons.rounded.Flip
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.domain.model.CropAspectPreset
+import com.example.domain.model.MediaAsset
+import com.example.domain.model.NormalizedCropRect
+import com.example.domain.model.PhotoEditState
+import com.example.domain.model.PhotoExportFormat
+import com.example.domain.model.PhotoFilterPreset
+import com.example.domain.photo.PhotoColorMath
+import com.example.ui.components.StudioBadge
+import com.example.ui.theme.LocalStudioColors
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+private enum class CropDragHandle {
+    TOP_LEFT,
+    TOP_RIGHT,
+    BOTTOM_LEFT,
+    BOTTOM_RIGHT,
+    MOVE_BOX,
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PhotoPreviewStage(
+    state: PhotoEditorUiState,
+    onPickPhotoPicker: () -> Unit,
+    onPickSafDocument: () -> Unit,
+    onSelectLibraryPhoto: (MediaAsset) -> Unit,
+    onToggleCompareOriginal: () -> Unit,
+    onUpdateCropLive: (NormalizedCropRect) -> Unit,
+    onCommitDraft: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val studioColors = LocalStudioColors.current
+    val bitmap = state.previewBitmap
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .clip(MaterialTheme.shapes.large)
+            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+            .padding(10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            state.isLoadingImage -> {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CircularProgressIndicator(color = studioColors.photoAccent)
+                    Text(
+                        text = "Decoding & optimizing photo preview...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            bitmap == null -> {
+                EmptyPhotoImportCard(
+                    libraryPhotos = state.libraryPhotos,
+                    onPickPhotoPicker = onPickPhotoPicker,
+                    onPickSafDocument = onPickSafDocument,
+                    onSelectLibraryPhoto = onSelectLibraryPhoto,
+                )
+            }
+
+            else -> {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    // Top Canvas Readout + Compare Original Toggle
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val sizeText = buildString {
+                            if (state.editState.sourceWidth > 0) {
+                                append("${state.editState.sourceWidth}×${state.editState.sourceHeight}")
+                                if (state.outputWidth > 0 &&
+                                    (state.outputWidth != state.editState.sourceWidth || state.outputHeight != state.editState.sourceHeight)
+                                ) {
+                                    append(" → ${state.outputWidth}×${state.outputHeight}")
+                                }
+                            } else {
+                                append("${bitmap.width}×${bitmap.height}")
+                            }
+                        }
+                        StudioBadge(
+                            text = if (state.isPreviewingOriginal) "ORIGINAL · $sizeText" else sizeText,
+                            accentColor = if (state.isPreviewingOriginal) studioColors.warningAccent else studioColors.photoAccent,
+                            containerColor = if (state.isPreviewingOriginal) studioColors.warningContainer else studioColors.photoContainer,
+                        )
+
+                        Surface(
+                            onClick = onToggleCompareOriginal,
+                            shape = MaterialTheme.shapes.small,
+                            color = if (state.isPreviewingOriginal) {
+                                studioColors.warningContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainer
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (state.isPreviewingOriginal) studioColors.warningAccent else MaterialTheme.colorScheme.outlineVariant,
+                            ),
+                            modifier = Modifier.testTag("photo_compare_original_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Compare,
+                                    contentDescription = stringResource(R.string.photo_compare_original),
+                                    tint = if (state.isPreviewingOriginal) studioColors.warningAccent else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = if (state.isPreviewingOriginal) "Showing Original" else "Compare Original",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (state.isPreviewingOriginal) studioColors.warningAccent else MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Aspect-locked Image + Interactive Crop Frame
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val imgRatio = (bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1).toFloat())
+                            .coerceIn(0.15f, 6f)
+                        val boxRatio = (maxWidth / maxHeight).coerceIn(0.15f, 6f)
+                        val frameModifier = if (imgRatio > boxRatio) {
+                            Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(imgRatio)
+                        } else {
+                            Modifier
+                                .fillMaxSize()
+                                .aspectRatio(imgRatio, matchHeightConstraintsFirst = true)
+                        }
+
+                        Box(
+                            modifier = frameModifier.clip(MaterialTheme.shapes.small),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Image(
+                                bitmap = bitmap,
+                                contentDescription = state.editState.sourceDisplayName.ifBlank { "Photo preview" },
+                                contentScale = ContentScale.FillBounds,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("photo_preview_image"),
+                            )
+
+                            if (state.activeTab == PhotoToolTab.CROP && !state.isPreviewingOriginal) {
+                                InteractiveCropOverlay(
+                                    cropRect = state.editState.cropRect,
+                                    accentColor = studioColors.photoAccent,
+                                    onUpdateCrop = onUpdateCropLive,
+                                    onDragEnd = onCommitDraft,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InteractiveCropOverlay(
+    cropRect: NormalizedCropRect,
+    accentColor: Color,
+    onUpdateCrop: (NormalizedCropRect) -> Unit,
+    onDragEnd: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val latestCrop by rememberUpdatedState(cropRect)
+    var activeHandle by remember { mutableStateOf<CropDragHandle?>(null) }
+
+    Canvas(
+        modifier = modifier
+            .testTag("photo_crop_overlay")
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { startOffset ->
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val h = size.height.toFloat().coerceAtLeast(1f)
+                        val nx = startOffset.x / w
+                        val ny = startOffset.y / h
+                        val c = latestCrop
+                        val threshold = 0.09f
+                        activeHandle = when {
+                            abs(nx - c.left) < threshold && abs(ny - c.top) < threshold -> CropDragHandle.TOP_LEFT
+                            abs(nx - c.right) < threshold && abs(ny - c.top) < threshold -> CropDragHandle.TOP_RIGHT
+                            abs(nx - c.left) < threshold && abs(ny - c.bottom) < threshold -> CropDragHandle.BOTTOM_LEFT
+                            abs(nx - c.right) < threshold && abs(ny - c.bottom) < threshold -> CropDragHandle.BOTTOM_RIGHT
+                            nx in c.left..c.right && ny in c.top..c.bottom -> CropDragHandle.MOVE_BOX
+                            else -> null
+                        }
+                    },
+                    onDragEnd = {
+                        activeHandle = null
+                        onDragEnd()
+                    },
+                    onDragCancel = {
+                        activeHandle = null
+                        onDragEnd()
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        val handle = activeHandle ?: return@detectDragGestures
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val h = size.height.toFloat().coerceAtLeast(1f)
+                        val dx = dragAmount.x / w
+                        val dy = dragAmount.y / h
+                        val c = latestCrop
+                        val next = when (handle) {
+                            CropDragHandle.TOP_LEFT -> PhotoColorMath.clampCropRect(
+                                c.left + dx, c.top + dy, c.right, c.bottom, c.aspectPreset
+                            )
+                            CropDragHandle.TOP_RIGHT -> PhotoColorMath.clampCropRect(
+                                c.left, c.top + dy, c.right + dx, c.bottom, c.aspectPreset
+                            )
+                            CropDragHandle.BOTTOM_LEFT -> PhotoColorMath.clampCropRect(
+                                c.left + dx, c.top, c.right, c.bottom + dy, c.aspectPreset
+                            )
+                            CropDragHandle.BOTTOM_RIGHT -> PhotoColorMath.clampCropRect(
+                                c.left, c.top, c.right + dx, c.bottom + dy, c.aspectPreset
+                            )
+                            CropDragHandle.MOVE_BOX -> {
+                                val boxW = c.right - c.left
+                                val boxH = c.bottom - c.top
+                                val newLeft = (c.left + dx).coerceIn(0f, 1f - boxW)
+                                val newTop = (c.top + dy).coerceIn(0f, 1f - boxH)
+                                NormalizedCropRect(
+                                    left = newLeft,
+                                    top = newTop,
+                                    right = newLeft + boxW,
+                                    bottom = newTop + boxH,
+                                    aspectPreset = c.aspectPreset,
+                                )
+                            }
+                        }
+                        onUpdateCrop(next)
+                    },
+                )
+            },
+    ) {
+        val left = cropRect.left * size.width
+        val top = cropRect.top * size.height
+        val right = cropRect.right * size.width
+        val bottom = cropRect.bottom * size.height
+        val cropW = (right - left).coerceAtLeast(1f)
+        val cropH = (bottom - top).coerceAtLeast(1f)
+
+        val scrim = Color(0x99000000)
+        // Outer dim bands
+        if (top > 0f) drawRect(scrim, Offset.Zero, Size(size.width, top))
+        if (bottom < size.height) drawRect(scrim, Offset(0f, bottom), Size(size.width, size.height - bottom))
+        if (left > 0f) drawRect(scrim, Offset(0f, top), Size(left, cropH))
+        if (right < size.width) drawRect(scrim, Offset(right, top), Size(size.width - right, cropH))
+
+        // Crop border
+        drawRect(
+            color = accentColor,
+            topLeft = Offset(left, top),
+            size = Size(cropW, cropH),
+            style = Stroke(width = 2.5.dp.toPx()),
+        )
+
+        // Rule of thirds dashed guides
+        val guideStroke = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+        for (step in 1..2) {
+            val x = left + cropW * (step / 3f)
+            drawLine(
+                color = Color.White.copy(alpha = 0.55f),
+                start = Offset(x, top),
+                end = Offset(x, bottom),
+                strokeWidth = 1.dp.toPx(),
+                pathEffect = guideStroke,
+            )
+            val y = top + cropH * (step / 3f)
+            drawLine(
+                color = Color.White.copy(alpha = 0.55f),
+                start = Offset(left, y),
+                end = Offset(right, y),
+                strokeWidth = 1.dp.toPx(),
+                pathEffect = guideStroke,
+            )
+        }
+
+        // Corner handles
+        val handleRadius = 8.dp.toPx()
+        listOf(
+            Offset(left, top),
+            Offset(right, top),
+            Offset(left, bottom),
+            Offset(right, bottom),
+        ).forEach { corner ->
+            drawCircle(color = accentColor, radius = handleRadius, center = corner)
+            drawCircle(color = Color.White, radius = handleRadius * 0.45f, center = corner)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EmptyPhotoImportCard(
+    libraryPhotos: List<MediaAsset>,
+    onPickPhotoPicker: () -> Unit,
+    onPickSafDocument: () -> Unit,
+    onSelectLibraryPhoto: (MediaAsset) -> Unit,
+) {
+    val studioColors = LocalStudioColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.PhotoLibrary,
+            contentDescription = null,
+            tint = studioColors.photoAccent,
+            modifier = Modifier.size(44.dp),
+        )
+        Text(
+            text = "Import a Photo to Start Editing",
+            style = MaterialTheme.typography.titleLarge,
+        )
+        Text(
+            text = "Supports JPEG, PNG, and WebP. Non-destructive edits are stored separately so your original photo is never overwritten.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Button(
+                onClick = onPickPhotoPicker,
+                modifier = Modifier.testTag("photo_import_picker_button"),
+            ) {
+                Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(6.dp))
+                Text("Photo Picker")
+            }
+            OutlinedButton(
+                onClick = onPickSafDocument,
+                modifier = Modifier.testTag("photo_import_saf_button"),
+            ) {
+                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(6.dp))
+                Text("Browse Files (SAF)")
+            }
+        }
+
+        if (libraryPhotos.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Or Open From Shared Library",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(horizontal = 4.dp),
+            ) {
+                items(libraryPhotos, key = { it.id }) { asset ->
+                    Surface(
+                        onClick = { onSelectLibraryPhoto(asset) },
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            AsyncImage(
+                                model = asset.effectiveUriString,
+                                contentDescription = asset.displayName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(MaterialTheme.shapes.extraSmall),
+                            )
+                            Text(
+                                text = asset.displayName,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun CropAndTransformPanel(
+    editState: PhotoEditState,
+    onSelectAspect: (CropAspectPreset) -> Unit,
+    onRotateLeft: () -> Unit,
+    onRotateRight: () -> Unit,
+    onFlipHorizontal: () -> Unit,
+    onStraightenLive: (Float) -> Unit,
+    onCommitDraft: () -> Unit,
+    onResetCrop: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(
+            text = "Crop Aspect Ratio (Drag corners on preview)",
+            style = MaterialTheme.typography.labelLarge,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CropAspectPreset.entries.forEach { preset ->
+                FilterChip(
+                    selected = editState.cropRect.aspectPreset == preset,
+                    onClick = { onSelectAspect(preset) },
+                    label = { Text(preset.label) },
+                    modifier = Modifier.testTag("photo_crop_aspect_${preset.name.lowercase()}"),
+                )
+            }
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilledTonalButton(
+                onClick = onRotateLeft,
+                modifier = Modifier.testTag("photo_rotate_left_button"),
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.RotateLeft, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(4.dp))
+                Text("-90°")
+            }
+            FilledTonalButton(
+                onClick = onRotateRight,
+                modifier = Modifier.testTag("photo_rotate_right_button"),
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.RotateRight, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(4.dp))
+                Text("+90°")
+            }
+            FilledTonalButton(
+                onClick = onFlipHorizontal,
+                modifier = Modifier.testTag("photo_flip_button"),
+            ) {
+                Icon(Icons.Rounded.Flip, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(4.dp))
+                Text("Flip")
+            }
+            OutlinedButton(
+                onClick = onResetCrop,
+                modifier = Modifier.testTag("photo_reset_crop_button"),
+            ) {
+                Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(4.dp))
+                Text("Reset")
+            }
+        }
+
+        AdjustmentSliderRow(
+            label = "Straighten",
+            valueText = "${editState.straightenDegrees.roundToInt()}°",
+            value = editState.straightenDegrees,
+            valueRange = -45f..45f,
+            onValueChange = onStraightenLive,
+            onValueChangeFinished = onCommitDraft,
+            testTag = "photo_slider_straighten",
+        )
+    }
+}
+
+@Composable
+internal fun ColorAdjustmentsPanel(
+    editState: PhotoEditState,
+    onBrightnessLive: (Float) -> Unit,
+    onContrastLive: (Float) -> Unit,
+    onSaturationLive: (Float) -> Unit,
+    onWarmthLive: (Float) -> Unit,
+    onTintLive: (Float) -> Unit,
+    onCommitDraft: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        AdjustmentSliderRow(
+            label = "Brightness",
+            valueText = "${(editState.brightness * 100f).roundToInt()}",
+            value = editState.brightness,
+            valueRange = -1f..1f,
+            onValueChange = onBrightnessLive,
+            onValueChangeFinished = onCommitDraft,
+            testTag = "photo_slider_brightness",
+        )
+        AdjustmentSliderRow(
+            label = "Contrast",
+            valueText = "${((editState.contrast - 1f) * 100f).roundToInt()}",
+            value = editState.contrast,
+            valueRange = 0.2f..2.0f,
+            onValueChange = onContrastLive,
+            onValueChangeFinished = onCommitDraft,
+            testTag = "photo_slider_contrast",
+        )
+        AdjustmentSliderRow(
+            label = "Saturation",
+            valueText = "${((editState.saturation - 1f) * 100f).roundToInt()}",
+            value = editState.saturation,
+            valueRange = 0f..2.0f,
+            onValueChange = onSaturationLive,
+            onValueChangeFinished = onCommitDraft,
+            testTag = "photo_slider_saturation",
+        )
+        AdjustmentSliderRow(
+            label = "Warmth",
+            valueText = "${(editState.warmth * 100f).roundToInt()}",
+            value = editState.warmth,
+            valueRange = -1f..1f,
+            onValueChange = onWarmthLive,
+            onValueChangeFinished = onCommitDraft,
+            testTag = "photo_slider_warmth",
+        )
+        AdjustmentSliderRow(
+            label = "Tint",
+            valueText = "${(editState.tint * 100f).roundToInt()}",
+            value = editState.tint,
+            valueRange = -1f..1f,
+            onValueChange = onTintLive,
+            onValueChangeFinished = onCommitDraft,
+            testTag = "photo_slider_tint",
+        )
+    }
+}
+
+@Composable
+internal fun FiltersPanel(
+    editState: PhotoEditState,
+    onSelectFilter: (PhotoFilterPreset) -> Unit,
+    onStrengthLive: (Float) -> Unit,
+    onCommitDraft: () -> Unit,
+) {
+    val studioColors = LocalStudioColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(PhotoFilterPreset.entries, key = { it.name }) { preset ->
+                val selected = editState.filter == preset
+                val swatchColor = when (preset) {
+                    PhotoFilterPreset.NONE -> MaterialTheme.colorScheme.onSurfaceVariant
+                    PhotoFilterPreset.VIVID -> studioColors.photoAccent
+                    PhotoFilterPreset.WARM_FILM -> studioColors.audioAccent
+                    PhotoFilterPreset.COOL_MIST -> studioColors.videoAccent
+                    PhotoFilterPreset.MONO -> Color(0xFFCBD5E1)
+                    PhotoFilterPreset.SEPIA -> Color(0xFFD97706)
+                    PhotoFilterPreset.CRISP_CONTRAST -> studioColors.unifiedAccent
+                }
+                Surface(
+                    onClick = { onSelectFilter(preset) },
+                    shape = MaterialTheme.shapes.medium,
+                    color = if (selected) studioColors.photoContainer else MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(
+                        if (selected) 1.5.dp else 1.dp,
+                        if (selected) studioColors.photoAccent else MaterialTheme.colorScheme.outlineVariant,
+                    ),
+                    modifier = Modifier.testTag("photo_filter_${preset.name.lowercase()}"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(MaterialTheme.shapes.small)
+                                .background(swatchColor),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            text = preset.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) studioColors.photoAccent else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (editState.filter != PhotoFilterPreset.NONE) {
+            AdjustmentSliderRow(
+                label = "Filter Strength",
+                valueText = "${(editState.filterStrength * 100f).roundToInt()}%",
+                value = editState.filterStrength,
+                valueRange = 0f..1f,
+                onValueChange = onStrengthLive,
+                onValueChangeFinished = onCommitDraft,
+                testTag = "photo_slider_filter_strength",
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ResizePanel(
+    editState: PhotoEditState,
+    outputWidth: Int,
+    outputHeight: Int,
+    onApplyScalePercent: (Int) -> Unit,
+    onApplyMaxEdge: (Int) -> Unit,
+    onApplyCustom: (Int?, Int?, Boolean) -> Unit,
+    onResetResize: () -> Unit,
+) {
+    var widthInput by remember(editState.resizeWidth, outputWidth) {
+        mutableStateOf((editState.resizeWidth ?: outputWidth).takeIf { it > 0 }?.toString().orEmpty())
+    }
+    var heightInput by remember(editState.resizeHeight, outputHeight) {
+        mutableStateOf((editState.resizeHeight ?: outputHeight).takeIf { it > 0 }?.toString().orEmpty())
+    }
+    var lockAspect by remember(editState.resizeLockAspect) { mutableStateOf(editState.resizeLockAspect) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = "Quick Scale & Export Bounds (Output: ${outputWidth}×${outputHeight} px)",
+            style = MaterialTheme.typography.labelLarge,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilledTonalButton(onClick = { onApplyScalePercent(100) }) { Text("100%") }
+            FilledTonalButton(onClick = { onApplyScalePercent(75) }) { Text("75%") }
+            FilledTonalButton(onClick = { onApplyScalePercent(50) }) { Text("50%") }
+            FilledTonalButton(onClick = { onApplyMaxEdge(1920) }) { Text("1920px Max") }
+            FilledTonalButton(onClick = { onApplyMaxEdge(1080) }) { Text("1080px Max") }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = widthInput,
+                onValueChange = { widthInput = it.filter { ch -> ch.isDigit() } },
+                label = { Text("Width (px)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("photo_resize_width_input"),
+            )
+            OutlinedTextField(
+                value = heightInput,
+                onValueChange = { heightInput = it.filter { ch -> ch.isDigit() } },
+                label = { Text("Height (px)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                enabled = !lockAspect,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("photo_resize_height_input"),
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Rounded.AspectRatio, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text("Lock Aspect Ratio", style = MaterialTheme.typography.bodySmall)
+            }
+            Switch(
+                checked = lockAspect,
+                onCheckedChange = { lockAspect = it },
+                modifier = Modifier.testTag("photo_resize_lock_switch"),
+            )
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = {
+                    val w = widthInput.toIntOrNull()
+                    val h = if (lockAspect) null else heightInput.toIntOrNull()
+                    onApplyCustom(w, h, lockAspect)
+                },
+                enabled = widthInput.toIntOrNull() != null,
+                modifier = Modifier.testTag("photo_resize_apply_button"),
+            ) {
+                Text("Apply Resize")
+            }
+            OutlinedButton(onClick = onResetResize) {
+                Text("Reset Size")
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdjustmentSliderRow(
+    label: String,
+    valueText: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit,
+    testTag: String,
+) {
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text = label, style = MaterialTheme.typography.labelLarge)
+            Text(
+                text = valueText,
+                style = MaterialTheme.typography.labelMedium,
+                color = LocalStudioColors.current.photoAccent,
+            )
+        }
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            onValueChangeFinished = onValueChangeFinished,
+            modifier = Modifier.testTag(testTag),
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PhotoExportDialog(
+    defaultFileName: String,
+    outputWidth: Int,
+    outputHeight: Int,
+    isExporting: Boolean,
+    exportProgress: Float,
+    exportStageLabel: String,
+    onDismiss: () -> Unit,
+    onExportToGallery: (PhotoExportFormat, Int, String) -> Unit,
+    onLaunchSaveAsPicker: (PhotoExportFormat, Int, String) -> Unit,
+) {
+    var selectedFormat by remember { mutableStateOf(PhotoExportFormat.JPEG) }
+    var qualityPercent by remember { mutableIntStateOf(92) }
+    var qualitySlider by remember { mutableFloatStateOf(92f) }
+    var fileName by remember(defaultFileName) {
+        mutableStateOf(defaultFileName.substringBeforeLast('.').ifBlank { "dauson_photo" } + "_edited")
+    }
+    val supportsDirectGallery = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+
+    AlertDialog(
+        onDismissRequest = { if (!isExporting) onDismiss() },
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = { Text("Export Edited Photo") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                StudioBadge(
+                    text = "OUTPUT: ${outputWidth}×${outputHeight} px",
+                    accentColor = LocalStudioColors.current.photoAccent,
+                    containerColor = LocalStudioColors.current.photoContainer,
+                )
+
+                OutlinedTextField(
+                    value = fileName,
+                    onValueChange = { fileName = it },
+                    label = { Text("File Name") },
+                    singleLine = true,
+                    enabled = !isExporting,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("photo_export_filename_input"),
+                )
+
+                Text(text = "Format", style = MaterialTheme.typography.labelLarge)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PhotoExportFormat.entries.forEach { format ->
+                        FilterChip(
+                            selected = selectedFormat == format,
+                            onClick = { if (!isExporting) selectedFormat = format },
+                            label = { Text(format.label) },
+                            modifier = Modifier.testTag("photo_export_format_${format.name.lowercase()}"),
+                        )
+                    }
+                }
+
+                if (selectedFormat.supportsQuality) {
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Quality", style = MaterialTheme.typography.labelLarge)
+                            Text("${qualityPercent}%", style = MaterialTheme.typography.labelMedium)
+                        }
+                        Slider(
+                            value = qualitySlider,
+                            onValueChange = {
+                                if (!isExporting) {
+                                    qualitySlider = it
+                                    qualityPercent = it.roundToInt()
+                                }
+                            },
+                            valueRange = 50f..100f,
+                            enabled = !isExporting,
+                        )
+                    }
+                }
+
+                if (isExporting) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LinearProgressIndicator(
+                            progress = { exportProgress.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = exportStageLabel.ifBlank { "Exporting..." },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { onLaunchSaveAsPicker(selectedFormat, qualityPercent, fileName) },
+                    enabled = !isExporting && fileName.isNotBlank(),
+                    modifier = Modifier.testTag("photo_export_save_as_button"),
+                ) {
+                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(4.dp))
+                    Text("Save As...")
+                }
+                if (supportsDirectGallery) {
+                    Button(
+                        onClick = { onExportToGallery(selectedFormat, qualityPercent, fileName) },
+                        enabled = !isExporting && fileName.isNotBlank(),
+                        modifier = Modifier.testTag("photo_export_gallery_button"),
+                    ) {
+                        Icon(Icons.Rounded.SaveAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text("Save to Pictures")
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isExporting,
+            ) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+    )
+}

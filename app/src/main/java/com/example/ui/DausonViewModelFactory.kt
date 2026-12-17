@@ -7,6 +7,7 @@ import com.example.domain.model.StudioType
 import com.example.ui.home.HomeViewModel
 import com.example.ui.library.MediaLibraryViewModel
 import com.example.ui.modes.ModeSelectionViewModel
+import com.example.ui.photo.PhotoEditorViewModel
 import com.example.ui.projects.ProjectsViewModel
 import com.example.ui.settings.SettingsViewModel
 import com.example.ui.studio.StudioWorkspaceViewModel
@@ -50,6 +51,14 @@ class DausonViewModelFactory(
             capabilityDetector = container.capabilityDetector,
             projectRepository = container.projectRepository,
             mediaLibraryRepository = container.mediaLibraryRepository,
+        ) as T
+        modelClass.isAssignableFrom(PhotoEditorViewModel::class.java) -> PhotoEditorViewModel(
+            projectRepository = container.projectRepository,
+            mediaLibraryRepository = container.mediaLibraryRepository,
+            preferencesRepository = container.preferencesRepository,
+            capabilityDetector = container.capabilityDetector,
+            photoEngine = container.photoProcessingEngine,
+            initialProjectId = initialProjectId,
         ) as T
         else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
     }

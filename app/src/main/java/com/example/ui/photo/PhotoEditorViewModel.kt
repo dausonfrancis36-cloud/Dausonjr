@@ -1,0 +1,782 @@
+package com.example.ui.photo
+
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.capabilities.AndroidDeviceCapabilityDetector
+import com.example.data.local.preferences.StudioPreferencesRepository
+import com.example.data.local.preferences.StudioSettings
+import com.example.data.photo.PhotoDecodeResult
+import com.example.data.photo.PhotoExportResult
+import com.example.data.photo.PhotoProcessingEngine
+import com.example.data.repository.MediaImportResult
+import com.example.data.repository.MediaLibraryRepository
+import com.example.data.repository.ProjectRepository
+import com.example.domain.capabilities.FeatureAccessState
+import com.example.domain.capabilities.FeatureGate
+import com.example.domain.model.CropAspectPreset
+import com.example.domain.model.DeviceCapabilities
+import com.example.domain.model.MediaAsset
+import com.example.domain.model.MediaType
+import com.example.domain.model.NormalizedCropRect
+import com.example.domain.model.PerformanceTier
+import com.example.domain.model.PhotoEditState
+import com.example.domain.model.PhotoExportFormat
+import com.example.domain.model.PhotoFilterPreset
+import com.example.domain.model.ProjectStatus
+import com.example.domain.model.StudioProject
+import com.example.domain.model.StudioType
+import com.example.domain.photo.PhotoColorMath
+import com.example.domain.photo.PhotoEditHistory
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+enum class PhotoToolTab(val label: String) {
+    CROP("Crop & Rotate"),
+    ADJUST("Adjust"),
+    FILTERS("Filters"),
+    RESIZE("Resize"),
+}
+
+data class PhotoEditorUiState(
+    val activeProject: StudioProject? = null,
+    val settings: StudioSettings = StudioSettings(),
+    val capabilities: DeviceCapabilities? = null,
+    val libraryPhotos: List<MediaAsset> = emptyList(),
+    val editState: PhotoEditState = PhotoEditState(),
+    val activeTab: PhotoToolTab = PhotoToolTab.ADJUST,
+    val previewBitmap: ImageBitmap? = null,
+    val previewWidth: Int = 0,
+    val previewHeight: Int = 0,
+    val outputWidth: Int = 0,
+    val outputHeight: Int = 0,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val undoCount: Int = 0,
+    val redoCount: Int = 0,
+    val isPreviewingOriginal: Boolean = false,
+    val isLoadingImage: Boolean = false,
+    val isExporting: Boolean = false,
+    val exportProgress: Float = 0f,
+    val exportStageLabel: String = "",
+    val hasUnsavedChanges: Boolean = false,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null,
+    val lastExportSuccess: PhotoExportResult.Success? = null,
+    val featureAccessList: List<FeatureAccessState> = emptyList(),
+)
+
+class PhotoEditorViewModel(
+    private val projectRepository: ProjectRepository,
+    private val mediaLibraryRepository: MediaLibraryRepository,
+    private val preferencesRepository: StudioPreferencesRepository,
+    private val capabilityDetector: AndroidDeviceCapabilityDetector,
+    private val photoEngine: PhotoProcessingEngine,
+    private val initialProjectId: String?,
+) : ViewModel() {
+
+    private val history = PhotoEditHistory()
+    private val _uiState = MutableStateFlow(PhotoEditorUiState())
+    val uiState: StateFlow<PhotoEditorUiState> = _uiState.asStateFlow()
+
+    private var basePreviewBitmap: Bitmap? = null
+    private var activeRenderedBitmap: Bitmap? = null
+    private var renderJob: Job? = null
+    private var projectIdToLoad: String? = initialProjectId
+    private var loadedSourceKey: String? = null
+
+    init {
+        viewModelScope.launch {
+            val caps = capabilityDetector.inspectCapabilities()
+            _uiState.update { it.copy(capabilities = caps) }
+        }
+        viewModelScope.launch {
+            preferencesRepository.settingsFlow.collectLatest { settings ->
+                val accessList = FeatureGate.accessMatrixForStudio(StudioType.PHOTO, settings.editingMode)
+                _uiState.update {
+                    it.copy(
+                        settings = settings,
+                        featureAccessList = accessList,
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            mediaLibraryRepository.observeAssetsByType(MediaType.PHOTO).collectLatest { photos ->
+                _uiState.update { it.copy(libraryPhotos = photos) }
+            }
+        }
+        if (initialProjectId != null) {
+            observeProjectSession(initialProjectId)
+        }
+    }
+
+    private fun observeProjectSession(projectId: String) {
+        projectIdToLoad = projectId
+        viewModelScope.launch {
+            projectRepository.observeProject(projectId).collectLatest { project ->
+                if (project == null) return@collectLatest
+                _uiState.update { it.copy(activeProject = project) }
+
+                val savedPhotoState = project.manifest.photoState
+                val savedUri = savedPhotoState?.sourceUri
+                if (savedUri != null) {
+                    val sessionKey = "${project.id}|$savedUri"
+                    if (loadedSourceKey != sessionKey) {
+                        loadedSourceKey = sessionKey
+                        loadPhotoFromState(savedPhotoState)
+                    }
+                } else {
+                    val linkedPhoto = projectRepository.observeLinkedAssets(projectId).first()
+                        .firstOrNull { it.mediaType == MediaType.PHOTO }
+                    if (linkedPhoto != null) {
+                        val sessionKey = "${project.id}|${linkedPhoto.effectiveUriString}"
+                        if (loadedSourceKey != sessionKey) {
+                            loadedSourceKey = sessionKey
+                            loadAssetIntoEditor(linkedPhoto)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun selectTab(tab: PhotoToolTab) {
+        if (_uiState.value.activeTab == tab) return
+        _uiState.update { it.copy(activeTab = tab) }
+        scheduleRender()
+    }
+
+    fun importPhotoFromPicker(uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingImage = true, errorMessage = null, statusMessage = null) }
+            when (val importResult = mediaLibraryRepository.importMediaUriSafe(uri, MediaType.PHOTO)) {
+                is MediaImportResult.Success -> {
+                    openOrCreateProjectForAsset(importResult.asset)
+                }
+                is MediaImportResult.UnsupportedType -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingImage = false,
+                            errorMessage = "Unsupported image format (${importResult.detectedMime}). Supported: JPEG, PNG, WebP.",
+                        )
+                    }
+                }
+                is MediaImportResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingImage = false,
+                            errorMessage = "Import failed: ${importResult.message}",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun onImportCancelled() {
+        _uiState.update { it.copy(statusMessage = "Photo import cancelled.") }
+    }
+
+    fun loadExistingLibraryPhoto(asset: MediaAsset) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingImage = true, errorMessage = null, statusMessage = null) }
+            openOrCreateProjectForAsset(asset)
+        }
+    }
+
+    private suspend fun openOrCreateProjectForAsset(asset: MediaAsset) {
+        var project = _uiState.value.activeProject
+        if (project == null) {
+            val cleanTitle = asset.displayName.substringBeforeLast('.').ifBlank { "Photo Edit" }
+            project = projectRepository.createProject(
+                name = cleanTitle,
+                studioType = StudioType.PHOTO,
+                currentMode = _uiState.value.settings.editingMode,
+                targetWidth = asset.width.takeIf { it > 0 } ?: 1920,
+                targetHeight = asset.height.takeIf { it > 0 } ?: 1080,
+                targetFps = 0,
+                useProxyMedia = _uiState.value.settings.proxyEditingEnabled,
+            )
+            projectRepository.linkAssetToProject(project.id, asset)
+            loadedSourceKey = "${project.id}|${asset.effectiveUriString}"
+            _uiState.update { it.copy(activeProject = project) }
+            observeProjectSession(project.id)
+        } else {
+            projectRepository.linkAssetToProject(project.id, asset)
+            loadedSourceKey = "${project.id}|${asset.effectiveUriString}"
+        }
+        loadAssetIntoEditor(asset)
+    }
+
+    private suspend fun loadAssetIntoEditor(asset: MediaAsset) {
+        val initialState = PhotoEditState(
+            sourceAssetId = asset.id,
+            sourceUri = asset.effectiveUriString,
+            sourceDisplayName = asset.displayName,
+            sourceWidth = asset.width,
+            sourceHeight = asset.height,
+        )
+        loadPhotoFromState(initialState)
+    }
+
+    private suspend fun loadPhotoFromState(state: PhotoEditState) {
+        val sourceUri = state.sourceUri ?: return
+        _uiState.update { it.copy(isLoadingImage = true, errorMessage = null) }
+
+        val maxPreview = preferredMaxPreviewDimension()
+        when (val decodeResult = photoEngine.loadPreviewBitmap(sourceUri, maxPreview)) {
+            is PhotoDecodeResult.Success -> {
+                val oldBase = basePreviewBitmap
+                basePreviewBitmap = decodeResult.previewBitmap
+                if (oldBase != null && oldBase !== decodeResult.previewBitmap) {
+                    oldBase.recycle()
+                }
+
+                val hydratedState = state.copy(
+                    sourceWidth = decodeResult.orientedSourceWidth,
+                    sourceHeight = decodeResult.orientedSourceHeight,
+                )
+                history.resetWithSource(hydratedState)
+                syncStateFromHistory(hasUnsaved = false)
+                _uiState.update {
+                    it.copy(
+                        isLoadingImage = false,
+                        isPreviewingOriginal = false,
+                        statusMessage = "Loaded '${hydratedState.sourceDisplayName}' (${decodeResult.orientedSourceWidth}×${decodeResult.orientedSourceHeight}). Original file untouched.",
+                    )
+                }
+                scheduleRender()
+            }
+            is PhotoDecodeResult.UnsupportedFormat -> {
+                _uiState.update {
+                    it.copy(
+                        isLoadingImage = false,
+                        errorMessage = "Unsupported image format (${decodeResult.mimeType}). Use JPEG, PNG, or WebP.",
+                    )
+                }
+            }
+            is PhotoDecodeResult.InvalidImage -> {
+                _uiState.update {
+                    it.copy(
+                        isLoadingImage = false,
+                        errorMessage = "Invalid or unreadable image: ${decodeResult.reason}",
+                    )
+                }
+            }
+        }
+    }
+
+    // --- Crop, Rotate & Resize Controls ---
+
+    fun selectCropAspectPreset(preset: CropAspectPreset) {
+        val current = _uiState.value.editState
+        val (orientedW, orientedH) = PhotoColorMath.computeOrientedDimensions(
+            sourceWidth = current.sourceWidth,
+            sourceHeight = current.sourceHeight,
+            rotationQuarterTurns = current.rotationQuarterTurns,
+        )
+        val rect = PhotoColorMath.applyAspectPresetCrop(preset, orientedW, orientedH)
+        commitNewState(current.copy(cropRect = rect))
+    }
+
+    fun updateCropLive(cropRect: NormalizedCropRect) {
+        val clamped = PhotoColorMath.clampCropRect(
+            left = cropRect.left,
+            top = cropRect.top,
+            right = cropRect.right,
+            bottom = cropRect.bottom,
+            aspectPreset = cropRect.aspectPreset,
+        )
+        updateDraftState(_uiState.value.editState.copy(cropRect = clamped))
+    }
+
+    fun resetCrop() {
+        val current = _uiState.value.editState
+        commitNewState(
+            current.copy(
+                cropRect = NormalizedCropRect(),
+                rotationQuarterTurns = 0,
+                straightenDegrees = 0f,
+                flipHorizontal = false,
+            )
+        )
+    }
+
+    fun rotateLeft90() {
+        val current = _uiState.value.editState
+        val nextTurns = ((current.rotationQuarterTurns - 1) % 4 + 4) % 4
+        commitNewState(current.copy(rotationQuarterTurns = nextTurns))
+    }
+
+    fun rotateRight90() {
+        val current = _uiState.value.editState
+        val nextTurns = (current.rotationQuarterTurns + 1) % 4
+        commitNewState(current.copy(rotationQuarterTurns = nextTurns))
+    }
+
+    fun toggleFlipHorizontal() {
+        val current = _uiState.value.editState
+        commitNewState(current.copy(flipHorizontal = !current.flipHorizontal))
+    }
+
+    fun updateStraightenLive(degrees: Float) {
+        updateDraftState(_uiState.value.editState.copy(straightenDegrees = degrees.coerceIn(-45f, 45f)))
+    }
+
+    fun applyResizeScalePercent(percent: Int) {
+        val current = _uiState.value.editState
+        val (croppedW, croppedH) = PhotoColorMath.computeCroppedDimensions(
+            sourceWidth = current.sourceWidth,
+            sourceHeight = current.sourceHeight,
+            state = current,
+        )
+        if (croppedW <= 0 || croppedH <= 0) return
+        if (percent >= 100) {
+            commitNewState(current.copy(resizeWidth = null, resizeHeight = null))
+        } else {
+            val scale = percent.coerceIn(10, 100) / 100f
+            val newW = (croppedW * scale).roundToInt().coerceAtLeast(16)
+            val newH = (croppedH * scale).roundToInt().coerceAtLeast(16)
+            commitNewState(current.copy(resizeWidth = newW, resizeHeight = newH))
+        }
+    }
+
+    fun applyResizeMaxEdge(maxEdgePx: Int) {
+        val current = _uiState.value.editState
+        val (croppedW, croppedH) = PhotoColorMath.computeCroppedDimensions(
+            sourceWidth = current.sourceWidth,
+            sourceHeight = current.sourceHeight,
+            state = current,
+        )
+        if (croppedW <= 0 || croppedH <= 0) return
+        val largest = maxOf(croppedW, croppedH)
+        if (largest <= maxEdgePx) {
+            commitNewState(current.copy(resizeWidth = null, resizeHeight = null))
+            return
+        }
+        val ratio = maxEdgePx.toFloat() / largest.toFloat()
+        val targetW = (croppedW * ratio).roundToInt().coerceAtLeast(16)
+        val targetH = (croppedH * ratio).roundToInt().coerceAtLeast(16)
+        commitNewState(current.copy(resizeWidth = targetW, resizeHeight = targetH))
+    }
+
+    fun applyCustomResize(width: Int?, height: Int?, lockAspect: Boolean) {
+        val current = _uiState.value.editState
+        val (croppedW, croppedH) = PhotoColorMath.computeCroppedDimensions(
+            sourceWidth = current.sourceWidth,
+            sourceHeight = current.sourceHeight,
+            state = current,
+        )
+        if (croppedW <= 0 || croppedH <= 0) return
+
+        val (finalW, finalH) = if (lockAspect) {
+            when {
+                width != null && width != current.resizeWidth -> {
+                    val clampedW = width.coerceIn(16, PhotoProcessingEngine.MAX_EXPORT_DIMENSION)
+                    val proportionalH = (clampedW * (croppedH.toFloat() / croppedW)).roundToInt().coerceAtLeast(16)
+                    clampedW to proportionalH
+                }
+                height != null && height != current.resizeHeight -> {
+                    val clampedH = height.coerceIn(16, PhotoProcessingEngine.MAX_EXPORT_DIMENSION)
+                    val proportionalW = (clampedH * (croppedW.toFloat() / croppedH)).roundToInt().coerceAtLeast(16)
+                    proportionalW to clampedH
+                }
+                else -> {
+                    width?.coerceIn(16, PhotoProcessingEngine.MAX_EXPORT_DIMENSION) to
+                        height?.coerceIn(16, PhotoProcessingEngine.MAX_EXPORT_DIMENSION)
+                }
+            }
+        } else {
+            width?.coerceIn(16, PhotoProcessingEngine.MAX_EXPORT_DIMENSION) to
+                height?.coerceIn(16, PhotoProcessingEngine.MAX_EXPORT_DIMENSION)
+        }
+        commitNewState(
+            current.copy(
+                resizeWidth = finalW,
+                resizeHeight = finalH,
+                resizeLockAspect = lockAspect,
+            )
+        )
+    }
+
+    fun resetResize() {
+        val current = _uiState.value.editState
+        commitNewState(current.copy(resizeWidth = null, resizeHeight = null))
+    }
+
+    // --- Tonal & Color Adjustments ---
+
+    fun updateBrightnessLive(value: Float) {
+        updateDraftState(_uiState.value.editState.copy(brightness = value.coerceIn(-1f, 1f)))
+    }
+
+    fun updateContrastLive(value: Float) {
+        updateDraftState(_uiState.value.editState.copy(contrast = value.coerceIn(0.2f, 2.0f)))
+    }
+
+    fun updateSaturationLive(value: Float) {
+        updateDraftState(_uiState.value.editState.copy(saturation = value.coerceIn(0f, 2.0f)))
+    }
+
+    fun updateWarmthLive(value: Float) {
+        updateDraftState(_uiState.value.editState.copy(warmth = value.coerceIn(-1f, 1f)))
+    }
+
+    fun updateTintLive(value: Float) {
+        updateDraftState(_uiState.value.editState.copy(tint = value.coerceIn(-1f, 1f)))
+    }
+
+    // --- Filters ---
+
+    fun selectFilter(preset: PhotoFilterPreset) {
+        val current = _uiState.value.editState
+        commitNewState(
+            current.copy(
+                filter = preset,
+                filterStrength = if (preset == PhotoFilterPreset.NONE) 1f else current.filterStrength.coerceIn(0.1f, 1f),
+            )
+        )
+    }
+
+    fun updateFilterStrengthLive(strength: Float) {
+        updateDraftState(_uiState.value.editState.copy(filterStrength = strength.coerceIn(0f, 1f)))
+    }
+
+    // --- History & Original Comparison ---
+
+    fun commitCurrentDraft() {
+        val draft = _uiState.value.editState
+        if (draft != history.currentState) {
+            history.record(draft)
+            syncStateFromHistory(hasUnsaved = true)
+            maybeAutosave()
+        }
+    }
+
+    fun undo() {
+        val undone = history.undo() ?: return
+        _uiState.update { it.copy(editState = undone, isPreviewingOriginal = false) }
+        syncStateFromHistory(hasUnsaved = true)
+        scheduleRender()
+    }
+
+    fun redo() {
+        val redone = history.redo() ?: return
+        _uiState.update { it.copy(editState = redone, isPreviewingOriginal = false) }
+        syncStateFromHistory(hasUnsaved = true)
+        scheduleRender()
+    }
+
+    fun resetAllAdjustments() {
+        val reset = history.resetAdjustments() ?: return
+        _uiState.update {
+            it.copy(
+                editState = reset,
+                isPreviewingOriginal = false,
+                statusMessage = "Reset all photo adjustments. Undo remains available.",
+            )
+        }
+        syncStateFromHistory(hasUnsaved = true)
+        scheduleRender()
+    }
+
+    fun togglePreviewOriginal() {
+        if (basePreviewBitmap == null) return
+        _uiState.update { it.copy(isPreviewingOriginal = !it.isPreviewingOriginal) }
+        scheduleRender()
+    }
+
+    fun setPreviewOriginal(previewOriginal: Boolean) {
+        if (_uiState.value.isPreviewingOriginal == previewOriginal) return
+        _uiState.update { it.copy(isPreviewingOriginal = previewOriginal) }
+        scheduleRender()
+    }
+
+    // --- Non-Destructive Project Save & Real Export ---
+
+    fun saveProject() {
+        val project = _uiState.value.activeProject ?: return
+        val state = _uiState.value.editState
+        viewModelScope.launch {
+            val (outW, outH) = PhotoColorMath.computeTargetOutputDimensions(
+                sourceWidth = state.sourceWidth,
+                sourceHeight = state.sourceHeight,
+                state = state,
+            )
+            val updatedManifest = project.manifest.copy(
+                targetWidth = outW.takeIf { it > 0 } ?: project.manifest.targetWidth,
+                targetHeight = outH.takeIf { it > 0 } ?: project.manifest.targetHeight,
+                useProxyMedia = _uiState.value.settings.proxyEditingEnabled,
+                photoState = state,
+            )
+            projectRepository.saveProjectManifest(
+                projectId = project.id,
+                manifest = updatedManifest,
+                openedInMode = _uiState.value.settings.editingMode,
+                thumbnailUri = state.sourceUri,
+                isAutosave = false,
+            )
+            if (project.status == ProjectStatus.DRAFT) {
+                projectRepository.updateProjectStatus(project.id, ProjectStatus.IN_PROGRESS)
+            }
+            _uiState.update {
+                it.copy(
+                    hasUnsavedChanges = false,
+                    statusMessage = "Saved project '${project.name}' non-destructively.",
+                )
+            }
+        }
+    }
+
+    fun exportToGallery(format: PhotoExportFormat, quality: Int, fileName: String) {
+        if (_uiState.value.isExporting) return
+        val currentState = _uiState.value.editState
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isExporting = true,
+                    exportProgress = 0.05f,
+                    exportStageLabel = "Preparing export...",
+                    errorMessage = null,
+                    statusMessage = null,
+                    lastExportSuccess = null,
+                )
+            }
+            val result = photoEngine.exportToMediaStore(
+                state = currentState,
+                format = format,
+                quality = quality,
+                outputFileName = fileName,
+            ) { progress, label ->
+                _uiState.update { it.copy(exportProgress = progress, exportStageLabel = label) }
+            }
+            handleExportResult(result)
+        }
+    }
+
+    fun exportToDocumentUri(
+        targetUri: Uri,
+        displayName: String,
+        format: PhotoExportFormat,
+        quality: Int,
+    ) {
+        if (_uiState.value.isExporting) return
+        val currentState = _uiState.value.editState
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isExporting = true,
+                    exportProgress = 0.05f,
+                    exportStageLabel = "Preparing export...",
+                    errorMessage = null,
+                    statusMessage = null,
+                    lastExportSuccess = null,
+                )
+            }
+            val result = photoEngine.exportToDocumentUri(
+                state = currentState,
+                targetUri = targetUri,
+                displayName = displayName,
+                format = format,
+                quality = quality,
+            ) { progress, label ->
+                _uiState.update { it.copy(exportProgress = progress, exportStageLabel = label) }
+            }
+            handleExportResult(result)
+        }
+    }
+
+    private suspend fun handleExportResult(result: PhotoExportResult) {
+        when (result) {
+            is PhotoExportResult.Success -> {
+                _uiState.value.activeProject?.let { project ->
+                    projectRepository.updateProjectStatus(project.id, ProjectStatus.READY)
+                }
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        exportProgress = 1f,
+                        exportStageLabel = "",
+                        lastExportSuccess = result,
+                        statusMessage = "Exported ${result.outputDisplayName} (${result.outputWidth}×${result.outputHeight}, ${result.format.label}) successfully.",
+                    )
+                }
+            }
+            is PhotoExportResult.InsufficientStorage -> {
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        exportProgress = 0f,
+                        exportStageLabel = "",
+                        errorMessage = "Insufficient storage (${result.availableMb} MB free, ~${result.requiredMb} MB needed). Clear cache in Settings or free device space.",
+                    )
+                }
+            }
+            is PhotoExportResult.Failure -> {
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        exportProgress = 0f,
+                        exportStageLabel = "",
+                        errorMessage = "Export failed: ${result.reason}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearFeedback() {
+        _uiState.update { it.copy(statusMessage = null, errorMessage = null) }
+    }
+
+    fun clearLastExportSuccess() {
+        _uiState.update { it.copy(lastExportSuccess = null) }
+    }
+
+    // --- Internal Render & Persistence Helpers ---
+
+    private fun updateDraftState(newDraft: PhotoEditState) {
+        val (outW, outH) = PhotoColorMath.computeTargetOutputDimensions(
+            sourceWidth = newDraft.sourceWidth,
+            sourceHeight = newDraft.sourceHeight,
+            state = newDraft,
+        )
+        _uiState.update {
+            it.copy(
+                editState = newDraft,
+                outputWidth = outW,
+                outputHeight = outH,
+                isPreviewingOriginal = false,
+                hasUnsavedChanges = true,
+            )
+        }
+        scheduleRender()
+    }
+
+    private fun commitNewState(newState: PhotoEditState) {
+        history.record(newState)
+        syncStateFromHistory(hasUnsaved = true)
+        _uiState.update { it.copy(isPreviewingOriginal = false) }
+        scheduleRender()
+        maybeAutosave()
+    }
+
+    private fun syncStateFromHistory(hasUnsaved: Boolean) {
+        val current = history.currentState
+        val (outW, outH) = PhotoColorMath.computeTargetOutputDimensions(
+            sourceWidth = current.sourceWidth,
+            sourceHeight = current.sourceHeight,
+            state = current,
+        )
+        _uiState.update {
+            it.copy(
+                editState = current,
+                outputWidth = outW,
+                outputHeight = outH,
+                canUndo = history.canUndo,
+                canRedo = history.canRedo,
+                undoCount = history.undoCount,
+                redoCount = history.redoCount,
+                hasUnsavedChanges = hasUnsaved,
+            )
+        }
+    }
+
+    private fun maybeAutosave() {
+        if (!_uiState.value.settings.autosaveEnabled) return
+        val project = _uiState.value.activeProject ?: return
+        val state = _uiState.value.editState
+        if (state.sourceUri == null) return
+        viewModelScope.launch {
+            val (outW, outH) = PhotoColorMath.computeTargetOutputDimensions(
+                sourceWidth = state.sourceWidth,
+                sourceHeight = state.sourceHeight,
+                state = state,
+            )
+            projectRepository.saveProjectManifest(
+                projectId = project.id,
+                manifest = project.manifest.copy(
+                    targetWidth = outW.takeIf { it > 0 } ?: project.manifest.targetWidth,
+                    targetHeight = outH.takeIf { it > 0 } ?: project.manifest.targetHeight,
+                    useProxyMedia = _uiState.value.settings.proxyEditingEnabled,
+                    photoState = state,
+                ),
+                openedInMode = _uiState.value.settings.editingMode,
+                thumbnailUri = state.sourceUri,
+                isAutosave = true,
+            )
+            _uiState.update { it.copy(hasUnsavedChanges = false) }
+        }
+    }
+
+    private fun scheduleRender() {
+        val base = basePreviewBitmap ?: return
+        val snapshot = _uiState.value
+        val stateToRender = snapshot.editState
+        val previewOriginal = snapshot.isPreviewingOriginal
+        val applyCrop = snapshot.activeTab != PhotoToolTab.CROP
+
+        renderJob?.cancel()
+        renderJob = viewModelScope.launch {
+            if (previewOriginal) {
+                _uiState.update {
+                    it.copy(
+                        previewBitmap = base.asImageBitmap(),
+                        previewWidth = base.width,
+                        previewHeight = base.height,
+                    )
+                }
+                return@launch
+            }
+
+            val rendered = photoEngine.renderPreviewBitmap(
+                basePreviewBitmap = base,
+                state = stateToRender,
+                applyCrop = applyCrop,
+                maxRenderDimension = preferredMaxPreviewDimension(),
+            )
+            val previousRendered = activeRenderedBitmap
+            activeRenderedBitmap = rendered
+            _uiState.update {
+                it.copy(
+                    previewBitmap = rendered.asImageBitmap(),
+                    previewWidth = rendered.width,
+                    previewHeight = rendered.height,
+                )
+            }
+            if (previousRendered != null && previousRendered !== rendered && previousRendered !== base) {
+                previousRendered.recycle()
+            }
+        }
+    }
+
+    private fun preferredMaxPreviewDimension(): Int {
+        val settings = _uiState.value.settings
+        val tier = _uiState.value.capabilities?.performanceTier ?: PerformanceTier.BALANCED
+        return when {
+            settings.proxyEditingEnabled || tier == PerformanceTier.ENTRY -> 1080
+            tier == PerformanceTier.HIGH -> 1600
+            else -> 1440
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        renderJob?.cancel()
+        activeRenderedBitmap?.let { if (it !== basePreviewBitmap && !it.isRecycled) it.recycle() }
+        basePreviewBitmap?.let { if (!it.isRecycled) it.recycle() }
+        activeRenderedBitmap = null
+        basePreviewBitmap = null
+    }
+}

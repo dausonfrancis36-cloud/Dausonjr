@@ -19,3 +19,12 @@
 - Centralized `FeatureGate` API (`StudioFeature`, `FeatureAccessState`, `hasModeAccess`, `getFeatureAccess`, `accessMatrixForStudio`) accurately labeling Phase 3–8 editing tools as upcoming.
 - Hardened DataStore preference error recovery (`IOException` fallback and `Result`-checked writes) and actionable non-blocking hardware warning alternatives.
 - `Phase2EditingModesTest` JVM unit test suite.
+
+## [Phase 3] — 2026-12-17
+### Added
+- Dedicated `PhotoEditorScreen`, `PhotoEditorPanels`, and `PhotoEditorViewModel` with responsive dark studio layout (`PhotoEditorRoute`).
+- Zero-permission photo import (`PickVisualMedia`, SAF `OpenDocument`, and Shared Media Library) supporting JPEG, PNG, and WebP with EXIF orientation normalization and memory-safe `inSampleSize` decoding.
+- Real non-destructive `PhotoProcessingEngine` & `PhotoColorMath` implementing interactive corner-draggable Crop & aspect presets, ±90° rotate, flip, straighten angle, resize, Brightness, Contrast, Saturation, Warmth, Tint, and 6 creative Filter presets with intensity control.
+- Lightweight `PhotoEditHistory` undo/redo/reset stack (parameter snapshots only, zero duplicate full-res bitmaps) plus Compare Original preview toggle and `ProjectManifest.photoState` project save/reopen persistence.
+- Real verified JPEG/PNG/WebP export to `MediaStore` (`Pictures/Dauson Studio`) or SAF `CreateDocument` with storage headroom check and progress feedback.
+- `Phase3PhotoStudioTest` JVM unit test suite.

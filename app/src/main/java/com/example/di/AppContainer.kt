@@ -5,6 +5,7 @@ import com.example.data.local.capabilities.AndroidDeviceCapabilityDetector
 import com.example.data.local.db.DausonDatabase
 import com.example.data.local.preferences.StudioPreferencesRepository
 import com.example.data.local.storage.LocalStorageManager
+import com.example.data.photo.PhotoProcessingEngine
 import com.example.data.repository.MediaLibraryRepository
 import com.example.data.repository.ProjectRepository
 
@@ -34,5 +35,8 @@ class AppContainer(context: Context) {
             mediaAssetDao = database.mediaAssetDao(),
             storageManager = storageManager,
         )
+    }
+    val photoProcessingEngine: PhotoProcessingEngine by lazy {
+        PhotoProcessingEngine(appContext)
     }
 }

@@ -40,4 +40,11 @@
     <string name="cd_hero_banner">Dauson Studio creative suite artwork</string>
     <string name="cd_back">Navigate back</string>
     <string name="cd_mode_selector">Select editing mode</string>
+    <string name="photo_editor_title">Photo Studio</string>
+    <string name="photo_undo">Undo</string>
+    <string name="photo_redo">Redo</string>
+    <string name="photo_reset">Reset edits</string>
+    <string name="photo_save">Save project</string>
+    <string name="photo_export">Export</string>
+    <string name="photo_compare_original">Original</string>
 </resources>

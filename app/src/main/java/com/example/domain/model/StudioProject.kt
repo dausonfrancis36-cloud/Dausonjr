@@ -22,6 +22,7 @@ data class ProjectManifest(
     val photoLayerCount: Int = if (studioType == StudioType.PHOTO || studioType == StudioType.UNIFIED) 1 else 0,
     val useProxyMedia: Boolean = false,
     val notes: String = "",
+    val photoState: PhotoEditState? = null,
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 1
