@@ -80,6 +80,7 @@ class AndroidDeviceCapabilityDetector(
                         title = "Constrained Memory Detected ($totalRamMb MB)",
                         message = "Preview resolution is scaled to 50% and heavy multitrack timelines should use proxy clips.",
                         severity = WarningSeverity.CAUTION,
+                        recommendedAlternative = "Alternative: Enable Default Proxy Editing and prefer 720p exports on memory-constrained hardware.",
                     )
                 )
             }
@@ -90,6 +91,7 @@ class AndroidDeviceCapabilityDetector(
                         title = "1080p Hardware Encoder Unavailable",
                         message = "Software fallback or 720p export may be required on this device profile.",
                         severity = WarningSeverity.CAUTION,
+                        recommendedAlternative = "Alternative: Target 720p @ 30fps projects when exporting video on this device.",
                     )
                 )
             }
@@ -100,6 +102,7 @@ class AndroidDeviceCapabilityDetector(
                         title = "Low Local Storage ($availableStorageMb MB free)",
                         message = "Video rendering and proxy caches require additional free space. Clear unused cache in Settings.",
                         severity = WarningSeverity.CAUTION,
+                        recommendedAlternative = "Alternative: Free local space or run Clear Cache in Settings before creating proxy clips.",
                     )
                 )
             }
@@ -110,6 +113,7 @@ class AndroidDeviceCapabilityDetector(
                         title = "1080p Hardware Pipeline Ready",
                         message = "Device meets the balanced 1080p target profile. Enable Proxy Editing before heavy 4K or deep multitrack sessions.",
                         severity = WarningSeverity.INFO,
+                        recommendedAlternative = "Recommended: Keep 1080p timeline targets and toggle Proxy Editing for multi-layer or 4K footage.",
                     )
                 )
             }

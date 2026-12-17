@@ -78,6 +78,7 @@ fun HomeScreen(
     onOpenProjects: () -> Unit,
     onOpenMediaLibrary: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenModeSelection: () -> Unit,
     onSelectMode: (com.example.domain.model.EditingMode) -> Unit,
     onCreateProject: (
         name: String,
@@ -89,6 +90,7 @@ fun HomeScreen(
     ) -> Unit,
     onRenameProject: (String, String) -> Unit,
     onDeleteProject: (String) -> Unit,
+    onClearStatus: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showModeSheet by remember { mutableStateOf(false) }
@@ -142,6 +144,35 @@ fun HomeScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = modeAccent,
                             )
+                        }
+                    }
+                }
+            }
+
+            state.statusMessage?.let { msg ->
+                item {
+                    Surface(
+                        color = modeAccent.copy(alpha = 0.14f),
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(1.dp, modeAccent.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home_status_banner"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onClearStatus) {
+                                Text("Dismiss")
+                            }
                         }
                     }
                 }
@@ -240,6 +271,61 @@ fun HomeScreen(
                                 Text(stringResource(R.string.nav_library))
                             }
                         }
+                    }
+                }
+            }
+
+            // Editing Mode Overview Strip (Direct link to dedicated Mode Selection Screen)
+            item {
+                val unlockedModules = FeatureGate.toolsForStudio(StudioType.UNIFIED, currentMode).size
+                val totalModules = FeatureGate.allStudioTools.size
+                Surface(
+                    onClick = onOpenModeSelection,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_open_mode_screen_card"),
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, modeAccent.copy(alpha = 0.35f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = modeIcon(currentMode),
+                            contentDescription = null,
+                            tint = modeAccent,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "${currentMode.title} Mode Active",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                StudioBadge(
+                                    text = "$unlockedModules/$totalModules MODULES",
+                                    accentColor = modeAccent,
+                                    containerColor = modeAccent.copy(alpha = 0.12f),
+                                )
+                            }
+                            Text(
+                                text = "${currentMode.subtitle} · Tap to compare & switch modes manually",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = stringResource(R.string.action_explore_modes),
+                            tint = modeAccent,
+                        )
                     }
                 }
             }
@@ -449,6 +535,7 @@ fun HomeScreen(
             capabilities = state.capabilities,
             onSelectMode = onSelectMode,
             onDismiss = { showModeSheet = false },
+            onOpenModeScreen = onOpenModeSelection,
         )
     }
 

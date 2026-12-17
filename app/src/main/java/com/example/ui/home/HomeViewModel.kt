@@ -25,6 +25,7 @@ data class HomeUiState(
     val settings: StudioSettings = StudioSettings(),
     val capabilities: DeviceCapabilities? = null,
     val isScanningDevice: Boolean = true,
+    val statusMessage: String? = null,
 )
 
 class HomeViewModel(
@@ -36,6 +37,7 @@ class HomeViewModel(
 
     private val capabilitiesState = MutableStateFlow<DeviceCapabilities?>(null)
     private val scanningState = MutableStateFlow(true)
+    private val statusMessageState = MutableStateFlow<String?>(null)
 
     val uiState: StateFlow<HomeUiState> = combine(
         projectRepository.allProjects,
@@ -43,13 +45,24 @@ class HomeViewModel(
         preferencesRepository.settingsFlow,
         capabilitiesState,
         scanningState,
-    ) { projects: List<StudioProject>, assets: List<MediaAsset>, settings: StudioSettings, caps: DeviceCapabilities?, scanning: Boolean ->
+        statusMessageState,
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val projects = values[0] as List<StudioProject>
+        @Suppress("UNCHECKED_CAST")
+        val assets = values[1] as List<MediaAsset>
+        val settings = values[2] as StudioSettings
+        val caps = values[3] as DeviceCapabilities?
+        val scanning = values[4] as Boolean
+        val status = values[5] as String?
+
         HomeUiState(
             projects = projects,
             mediaCount = assets.size,
             settings = settings,
             capabilities = caps,
             isScanningDevice = scanning,
+            statusMessage = status,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -71,8 +84,17 @@ class HomeViewModel(
 
     fun selectEditingMode(mode: EditingMode) {
         viewModelScope.launch {
-            preferencesRepository.setEditingMode(mode)
+            val result = preferencesRepository.setEditingMode(mode)
+            statusMessageState.value = if (result.isSuccess) {
+                "Editing mode switched to ${mode.title}. ${uiState.value.projects.size} project(s) preserved."
+            } else {
+                "Could not save editing mode (${result.exceptionOrNull()?.localizedMessage ?: "storage error"})."
+            }
         }
+    }
+
+    fun clearStatusMessage() {
+        statusMessageState.value = null
     }
 
     fun createProject(

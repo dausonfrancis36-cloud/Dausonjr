@@ -142,6 +142,14 @@ fun CapabilityWarningCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                warning.recommendedAlternative?.let { alternative ->
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = alternative,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = accent,
+                    )
+                }
             }
         }
     }

@@ -37,6 +37,7 @@ fun ModeSelectorSheet(
     capabilities: DeviceCapabilities?,
     onSelectMode: (EditingMode) -> Unit,
     onDismiss: () -> Unit,
+    onOpenModeScreen: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -52,11 +53,28 @@ fun ModeSelectorSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = "Select Editing Mode",
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Select Editing Mode",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                if (onOpenModeScreen != null) {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenModeScreen()
+                        },
+                        modifier = Modifier.testTag("sheet_open_mode_screen"),
+                    ) {
+                        Text("Full Mode Guide")
+                    }
+                }
+            }
             Text(
                 text = "Modes are cumulative and manual. Switching modes preserves all existing projects and linked media.",
                 style = MaterialTheme.typography.bodyMedium,
@@ -111,7 +129,7 @@ fun ModeSelectorSheet(
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 StudioBadge(
-                                    text = "$cumulativeCount TOOL GROUPS",
+                                    text = "$cumulativeCount MODULES",
                                     accentColor = accent,
                                     containerColor = accent.copy(alpha = 0.12f),
                                 )
@@ -123,11 +141,13 @@ fun ModeSelectorSheet(
                                 color = accent,
                             )
                             Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = mode.summary,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            mode.bulletPoints.forEach { bullet ->
+                                Text(
+                                    text = "• $bullet",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                         Icon(
                             imageVector = if (isSelected) {

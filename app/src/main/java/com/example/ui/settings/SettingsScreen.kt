@@ -49,6 +49,7 @@ import com.example.ui.theme.LocalStudioColors
 fun SettingsScreen(
     state: SettingsUiState,
     onSelectMode: (EditingMode) -> Unit,
+    onOpenModeSelection: () -> Unit,
     onToggleDarkTheme: (Boolean) -> Unit,
     onToggleProxyEditing: (Boolean) -> Unit,
     onToggleAutosave: (Boolean) -> Unit,
@@ -111,10 +112,22 @@ fun SettingsScreen(
 
             // Cumulative Editing Mode Selector
             item {
-                Text(
-                    text = "Editing Mode (Cumulative)",
-                    style = MaterialTheme.typography.titleMedium,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Editing Mode (Cumulative)",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    OutlinedButton(
+                        onClick = onOpenModeSelection,
+                        modifier = Modifier.testTag("settings_open_mode_screen_button"),
+                    ) {
+                        Text(stringResource(R.string.action_explore_modes))
+                    }
+                }
             }
 
             items(EditingMode.entries, key = { it.name }) { mode ->
@@ -159,14 +172,14 @@ fun SettingsScreen(
                                 )
                             }
                             Text(
-                                text = mode.summary,
+                                text = mode.bulletPoints.joinToString(" · "),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         Icon(
                             imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                            contentDescription = null,
+                            contentDescription = if (selected) "${mode.title} active" else "Select ${mode.title}",
                             tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }

@@ -125,8 +125,12 @@ class StudioWorkspaceViewModel(
 
     fun selectEditingMode(mode: EditingMode) {
         viewModelScope.launch {
-            preferencesRepository.setEditingMode(mode)
-            statusMessageFlow.value = "Switched to ${mode.title} mode. Project preserved."
+            val result = preferencesRepository.setEditingMode(mode)
+            statusMessageFlow.value = if (result.isSuccess) {
+                "Switched to ${mode.title} mode. Project and linked media preserved."
+            } else {
+                "Failed to save ${mode.title} mode preference."
+            }
         }
     }
 

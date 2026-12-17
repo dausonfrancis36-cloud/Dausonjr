@@ -25,6 +25,10 @@
     <string name="mode_standard">Standard</string>
     <string name="mode_professional">Professional</string>
     <string name="mode_advanced">Advanced</string>
+    <string name="mode_screen_title">Editing Modes</string>
+    <string name="mode_screen_subtitle">Choose your creative workflow tier manually. Higher modes keep every tool from lower modes and never modify existing projects or media.</string>
+    <string name="action_explore_modes">Mode Guide</string>
+    <string name="action_open_mode_screen">Open Mode Selection Screen</string>
     <string name="section_recent_projects">Recent Projects</string>
     <string name="section_creative_studios">Creative Studios</string>
     <string name="section_device_status">Device Profile</string>

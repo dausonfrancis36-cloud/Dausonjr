@@ -90,6 +90,7 @@ fun StudioWorkspaceScreen(
     onOpenProject: (String) -> Unit,
     onCloseProject: () -> Unit,
     onSelectMode: (EditingMode) -> Unit,
+    onOpenModeSelection: () -> Unit,
     onCreateProject: (
         name: String,
         studioType: StudioType,
@@ -523,7 +524,7 @@ fun StudioWorkspaceScreen(
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Text(
-                    text = "Cumulative tools unlocked by ${currentMode.title} mode. Phase 1 establishes project & media foundations; editing engines roll out in Phases 2–7.",
+                    text = "Cumulative tools unlocked by ${currentMode.title} mode. Mode permissions are live now; studio editing engines roll out in Phases 3–8.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -556,6 +557,7 @@ fun StudioWorkspaceScreen(
             capabilities = state.capabilities,
             onSelectMode = onSelectMode,
             onDismiss = { showModeSheet = false },
+            onOpenModeScreen = onOpenModeSelection,
         )
     }
 

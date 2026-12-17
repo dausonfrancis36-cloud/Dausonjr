@@ -70,26 +70,39 @@ class SettingsViewModel(
 
     fun setEditingMode(mode: EditingMode) {
         viewModelScope.launch {
-            preferencesRepository.setEditingMode(mode)
-            statusFlow.value = "Editing mode changed to ${mode.title}. Existing projects preserved."
+            val result = preferencesRepository.setEditingMode(mode)
+            statusFlow.value = if (result.isSuccess) {
+                "Editing mode switched to ${mode.title}. Existing projects and media preserved."
+            } else {
+                "Could not save editing mode (${result.exceptionOrNull()?.localizedMessage ?: "storage error"})."
+            }
         }
     }
 
     fun setDarkTheme(enabled: Boolean) {
         viewModelScope.launch {
-            preferencesRepository.setDarkThemeEnabled(enabled)
+            val result = preferencesRepository.setDarkThemeEnabled(enabled)
+            if (result.isFailure) {
+                statusFlow.value = "Could not save theme preference."
+            }
         }
     }
 
     fun setProxyEditing(enabled: Boolean) {
         viewModelScope.launch {
-            preferencesRepository.setProxyEditingEnabled(enabled)
+            val result = preferencesRepository.setProxyEditingEnabled(enabled)
+            if (result.isFailure) {
+                statusFlow.value = "Could not save proxy editing preference."
+            }
         }
     }
 
     fun setAutosave(enabled: Boolean) {
         viewModelScope.launch {
-            preferencesRepository.setAutosaveEnabled(enabled)
+            val result = preferencesRepository.setAutosaveEnabled(enabled)
+            if (result.isFailure) {
+                statusFlow.value = "Could not save autosave preference."
+            }
         }
     }
 

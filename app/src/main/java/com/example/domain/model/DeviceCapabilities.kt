@@ -28,6 +28,7 @@ data class CapabilityWarning(
     val title: String,
     val message: String,
     val severity: WarningSeverity,
+    val recommendedAlternative: String? = null,
 )
 
 data class CodecSupport(

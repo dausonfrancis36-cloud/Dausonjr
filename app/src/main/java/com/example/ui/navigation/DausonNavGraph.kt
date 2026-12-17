@@ -49,6 +49,8 @@ import com.example.ui.home.HomeScreen
 import com.example.ui.home.HomeViewModel
 import com.example.ui.library.MediaLibraryScreen
 import com.example.ui.library.MediaLibraryViewModel
+import com.example.ui.modes.ModeSelectionScreen
+import com.example.ui.modes.ModeSelectionViewModel
 import com.example.ui.projects.ProjectsScreen
 import com.example.ui.projects.ProjectsViewModel
 import com.example.ui.settings.SettingsScreen
@@ -74,6 +76,9 @@ data object LibraryRoute
 
 @Serializable
 data object SettingsRoute
+
+@Serializable
+data object ModeSelectionRoute
 
 private data class TopLevelDestination(
     val labelRes: Int,
@@ -132,7 +137,9 @@ fun DausonAppRoot(
             unselectedIcon = Icons.Outlined.Tune,
             testTag = "nav_settings",
             route = SettingsRoute,
-            isMatch = { it?.hasRoute<SettingsRoute>() == true },
+            isMatch = {
+                it?.hasRoute<SettingsRoute>() == true || it?.hasRoute<ModeSelectionRoute>() == true
+            },
         ),
     )
 
@@ -231,6 +238,11 @@ fun DausonAppRoot(
                             onOpenProjects = { navigateTopLevel(ProjectsRoute) },
                             onOpenMediaLibrary = { navigateTopLevel(LibraryRoute) },
                             onOpenSettings = { navigateTopLevel(SettingsRoute) },
+                            onOpenModeSelection = {
+                                navController.navigate(ModeSelectionRoute) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onSelectMode = homeViewModel::selectEditingMode,
                             onCreateProject = { name, studioType, width, height, fps, useProxy ->
                                 homeViewModel.createProject(name, studioType, width, height, fps, useProxy) { created ->
@@ -244,6 +256,7 @@ fun DausonAppRoot(
                             },
                             onRenameProject = homeViewModel::renameProject,
                             onDeleteProject = homeViewModel::deleteProject,
+                            onClearStatus = homeViewModel::clearStatusMessage,
                         )
                     }
 
@@ -265,6 +278,11 @@ fun DausonAppRoot(
                             onOpenProject = workspaceViewModel::openProject,
                             onCloseProject = workspaceViewModel::closeActiveProject,
                             onSelectMode = workspaceViewModel::selectEditingMode,
+                            onOpenModeSelection = {
+                                navController.navigate(ModeSelectionRoute) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onCreateProject = workspaceViewModel::createProjectAndOpen,
                             onImportAndLinkMedia = workspaceViewModel::importAndLinkMedia,
                             onLinkExistingAsset = workspaceViewModel::linkExistingAsset,
@@ -333,12 +351,36 @@ fun DausonAppRoot(
                         SettingsScreen(
                             state = state,
                             onSelectMode = settingsViewModel::setEditingMode,
+                            onOpenModeSelection = {
+                                navController.navigate(ModeSelectionRoute) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onToggleDarkTheme = settingsViewModel::setDarkTheme,
                             onToggleProxyEditing = settingsViewModel::setProxyEditing,
                             onToggleAutosave = settingsViewModel::setAutosave,
                             onRefreshDiagnostics = settingsViewModel::refreshDiagnostics,
                             onClearCache = settingsViewModel::clearCaches,
                             onClearStatus = settingsViewModel::clearStatusMessage,
+                        )
+                    }
+
+                    composable<ModeSelectionRoute> {
+                        val modeViewModel: ModeSelectionViewModel = viewModel(
+                            factory = DausonViewModelFactory(appContainer),
+                        )
+                        val state by modeViewModel.uiState.collectAsStateWithLifecycle()
+                        ModeSelectionScreen(
+                            state = state,
+                            onSelectMode = modeViewModel::selectMode,
+                            onToggleProxyEditing = modeViewModel::setProxyEditing,
+                            onRefreshDiagnostics = modeViewModel::refreshDiagnostics,
+                            onClearFeedback = modeViewModel::clearFeedback,
+                            onNavigateBack = {
+                                if (!navController.popBackStack()) {
+                                    navigateTopLevel(HomeRoute)
+                                }
+                            },
                         )
                     }
                 }
