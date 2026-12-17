@@ -1,0 +1,38 @@
+package com.example.di
+
+import android.content.Context
+import com.example.data.local.capabilities.AndroidDeviceCapabilityDetector
+import com.example.data.local.db.DausonDatabase
+import com.example.data.local.preferences.StudioPreferencesRepository
+import com.example.data.local.storage.LocalStorageManager
+import com.example.data.repository.MediaLibraryRepository
+import com.example.data.repository.ProjectRepository
+
+/**
+ * Lightweight manual dependency container scoped to the Application lifecycle.
+ */
+class AppContainer(context: Context) {
+    private val appContext = context.applicationContext
+
+    val database: DausonDatabase by lazy { DausonDatabase.create(appContext) }
+    val storageManager: LocalStorageManager by lazy { LocalStorageManager(appContext) }
+    val capabilityDetector: AndroidDeviceCapabilityDetector by lazy {
+        AndroidDeviceCapabilityDetector(appContext)
+    }
+    val preferencesRepository: StudioPreferencesRepository by lazy {
+        StudioPreferencesRepository(appContext)
+    }
+    val projectRepository: ProjectRepository by lazy {
+        ProjectRepository(
+            projectDao = database.projectDao(),
+            storageManager = storageManager,
+        )
+    }
+    val mediaLibraryRepository: MediaLibraryRepository by lazy {
+        MediaLibraryRepository(
+            context = appContext,
+            mediaAssetDao = database.mediaAssetDao(),
+            storageManager = storageManager,
+        )
+    }
+}
