@@ -141,6 +141,19 @@ object PhotoColorMath {
         }
     }
 
+    fun fitWithinMaxDimensions(
+        width: Int,
+        height: Int,
+        maxEdgePx: Int?,
+    ): Pair<Int, Int> {
+        if (width <= 0 || height <= 0) return 0 to 0
+        val cap = maxEdgePx?.takeIf { it > 0 } ?: return width to height
+        val largest = maxOf(width, height)
+        if (largest <= cap) return width to height
+        val scale = cap.toFloat() / largest.toFloat()
+        return (width * scale).roundToInt().coerceAtLeast(16) to (height * scale).roundToInt().coerceAtLeast(16)
+    }
+
     /**
      * Computes a 4x5 row-major RGBA ColorMatrix array combining:
      * 1. Contrast & Brightness

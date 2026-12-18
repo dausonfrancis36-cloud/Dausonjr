@@ -121,7 +121,8 @@ fun DausonAppRoot(
             testTag = "nav_studios",
             route = StudiosRoute(),
             isMatch = {
-                it?.hasRoute<StudiosRoute>() == true || it?.hasRoute<PhotoEditorRoute>() == true
+                it?.hasRoute<StudiosRoute>() == true ||
+                    it?.hasRoute<PhotoEditorRoute>() == true
             },
         ),
         TopLevelDestination(

@@ -113,19 +113,21 @@ object FeatureGate {
         // VIDEO STUDIO — STANDARD
         StudioToolDescriptor(
             feature = StudioFeature.VIDEO_TRIM_SPLIT_MERGE,
-            title = "Trim, Cut, Split & Merge",
-            description = "Single-track precision timeline cuts, transitions, text, and music.",
+            title = "Trim, Split, Merge & Timeline",
+            description = "Single-track precision timeline cuts, text overlays, and offline music.",
             studioType = StudioType.VIDEO,
             requiredMode = EditingMode.STANDARD,
             targetPhaseLabel = "Phase 5 · Video MVP",
+            isAvailableNow = false,
         ),
         StudioToolDescriptor(
             feature = StudioFeature.VIDEO_BASIC_EXPORT,
-            title = "Filters & 1080p Hardware Export",
-            description = "Essential color adjustments and hardware-accelerated MP4 export.",
+            title = "Filters, Audio Mix & Hardware Export",
+            description = "Essential color adjustments, audio fades, and verified 720p/1080p MP4 export.",
             studioType = StudioType.VIDEO,
             requiredMode = EditingMode.STANDARD,
             targetPhaseLabel = "Phase 5 · Video MVP",
+            isAvailableNow = false,
         ),
 
         // VIDEO STUDIO — PROFESSIONAL

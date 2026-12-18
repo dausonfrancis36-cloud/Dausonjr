@@ -66,6 +66,7 @@ data class PhotoEditorUiState(
     val redoCount: Int = 0,
     val isPreviewingOriginal: Boolean = false,
     val isLoadingImage: Boolean = false,
+    val isSourceMissing: Boolean = false,
     val isExporting: Boolean = false,
     val exportProgress: Float = 0f,
     val exportStageLabel: String = "",
@@ -131,10 +132,19 @@ class PhotoEditorViewModel(
                 val savedPhotoState = project.manifest.photoState
                 val savedUri = savedPhotoState?.sourceUri
                 if (savedUri != null) {
-                    val sessionKey = "${project.id}|$savedUri"
+                    val linkedAsset = savedPhotoState.sourceAssetId?.let {
+                        mediaLibraryRepository.getAssetById(it)
+                    }
+                    val preferredUri = linkedAsset?.effectiveUriString ?: savedUri
+                    val fallbackUri = linkedAsset?.sourceUri?.takeIf { it != preferredUri }
+                        ?: savedUri.takeIf { it != preferredUri }
+                    val sessionKey = "${project.id}|$preferredUri"
                     if (loadedSourceKey != sessionKey) {
                         loadedSourceKey = sessionKey
-                        loadPhotoFromState(savedPhotoState)
+                        loadPhotoFromState(
+                            state = savedPhotoState.copy(sourceUri = preferredUri),
+                            fallbackUriString = fallbackUri,
+                        )
                     }
                 } else {
                     val linkedPhoto = projectRepository.observeLinkedAssets(projectId).first()
@@ -159,7 +169,14 @@ class PhotoEditorViewModel(
 
     fun importPhotoFromPicker(uri: Uri) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingImage = true, errorMessage = null, statusMessage = null) }
+            _uiState.update {
+                it.copy(
+                    isLoadingImage = true,
+                    isSourceMissing = false,
+                    errorMessage = null,
+                    statusMessage = null,
+                )
+            }
             when (val importResult = mediaLibraryRepository.importMediaUriSafe(uri, MediaType.PHOTO)) {
                 is MediaImportResult.Success -> {
                     openOrCreateProjectForAsset(importResult.asset)
@@ -168,7 +185,7 @@ class PhotoEditorViewModel(
                     _uiState.update {
                         it.copy(
                             isLoadingImage = false,
-                            errorMessage = "Unsupported image format (${importResult.detectedMime}). Supported: JPEG, PNG, WebP.",
+                            errorMessage = "Unsupported image format (${importResult.detectedMime}). Supported formats: JPEG, PNG, WebP.",
                         )
                     }
                 }
@@ -184,13 +201,75 @@ class PhotoEditorViewModel(
         }
     }
 
+    /**
+     * Relinks a missing or revoked photo source while keeping all non-destructive adjustments intact.
+     */
+    fun relinkMissingSource(uri: Uri) {
+        viewModelScope.launch {
+            val currentState = _uiState.value.editState
+            _uiState.update { it.copy(isLoadingImage = true, errorMessage = null, statusMessage = null) }
+
+            val existingAssetId = currentState.sourceAssetId
+            val result = if (existingAssetId != null && mediaLibraryRepository.getAssetById(existingAssetId) != null) {
+                mediaLibraryRepository.relinkAssetSafe(existingAssetId, uri)
+            } else {
+                mediaLibraryRepository.importMediaUriSafe(uri, MediaType.PHOTO)
+            }
+
+            when (result) {
+                is MediaImportResult.Success -> {
+                    val asset = result.asset
+                    _uiState.value.activeProject?.let { project ->
+                        projectRepository.linkAssetToProject(project.id, asset)
+                        loadedSourceKey = "${project.id}|${asset.effectiveUriString}"
+                    }
+                    val preservedState = currentState.copy(
+                        sourceAssetId = asset.id,
+                        sourceUri = asset.effectiveUriString,
+                        sourceDisplayName = asset.displayName,
+                        sourceWidth = asset.width.takeIf { it > 0 } ?: currentState.sourceWidth,
+                        sourceHeight = asset.height.takeIf { it > 0 } ?: currentState.sourceHeight,
+                    )
+                    loadPhotoFromState(
+                        state = preservedState,
+                        fallbackUriString = asset.sourceUri.takeIf { it != asset.effectiveUriString },
+                    )
+                    maybeAutosave()
+                }
+                is MediaImportResult.UnsupportedType -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingImage = false,
+                            errorMessage = "Unsupported image format (${result.detectedMime}). Supported formats: JPEG, PNG, WebP.",
+                        )
+                    }
+                }
+                is MediaImportResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingImage = false,
+                            errorMessage = "Relink failed: ${result.message}",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     fun onImportCancelled() {
-        _uiState.update { it.copy(statusMessage = "Photo import cancelled.") }
+        _uiState.update { it.copy(statusMessage = "Photo selection cancelled.") }
     }
 
     fun loadExistingLibraryPhoto(asset: MediaAsset) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingImage = true, errorMessage = null, statusMessage = null) }
+            _uiState.update {
+                it.copy(
+                    isLoadingImage = true,
+                    isSourceMissing = false,
+                    errorMessage = null,
+                    statusMessage = null,
+                )
+            }
             openOrCreateProjectForAsset(asset)
         }
     }
@@ -227,15 +306,21 @@ class PhotoEditorViewModel(
             sourceWidth = asset.width,
             sourceHeight = asset.height,
         )
-        loadPhotoFromState(initialState)
+        loadPhotoFromState(
+            state = initialState,
+            fallbackUriString = asset.sourceUri.takeIf { it != asset.effectiveUriString },
+        )
     }
 
-    private suspend fun loadPhotoFromState(state: PhotoEditState) {
+    private suspend fun loadPhotoFromState(
+        state: PhotoEditState,
+        fallbackUriString: String? = null,
+    ) {
         val sourceUri = state.sourceUri ?: return
-        _uiState.update { it.copy(isLoadingImage = true, errorMessage = null) }
+        _uiState.update { it.copy(isLoadingImage = true, isSourceMissing = false, errorMessage = null) }
 
         val maxPreview = preferredMaxPreviewDimension()
-        when (val decodeResult = photoEngine.loadPreviewBitmap(sourceUri, maxPreview)) {
+        when (val decodeResult = photoEngine.loadPreviewBitmap(sourceUri, maxPreview, fallbackUriString)) {
             is PhotoDecodeResult.Success -> {
                 val oldBase = basePreviewBitmap
                 basePreviewBitmap = decodeResult.previewBitmap
@@ -244,6 +329,7 @@ class PhotoEditorViewModel(
                 }
 
                 val hydratedState = state.copy(
+                    sourceUri = decodeResult.resolvedUriString,
                     sourceWidth = decodeResult.orientedSourceWidth,
                     sourceHeight = decodeResult.orientedSourceHeight,
                 )
@@ -252,6 +338,7 @@ class PhotoEditorViewModel(
                 _uiState.update {
                     it.copy(
                         isLoadingImage = false,
+                        isSourceMissing = false,
                         isPreviewingOriginal = false,
                         statusMessage = "Loaded '${hydratedState.sourceDisplayName}' (${decodeResult.orientedSourceWidth}×${decodeResult.orientedSourceHeight}). Original file untouched.",
                     )
@@ -262,6 +349,8 @@ class PhotoEditorViewModel(
                 _uiState.update {
                     it.copy(
                         isLoadingImage = false,
+                        isSourceMissing = false,
+                        editState = state,
                         errorMessage = "Unsupported image format (${decodeResult.mimeType}). Use JPEG, PNG, or WebP.",
                     )
                 }
@@ -270,6 +359,8 @@ class PhotoEditorViewModel(
                 _uiState.update {
                     it.copy(
                         isLoadingImage = false,
+                        isSourceMissing = decodeResult.isMissingOrRevoked,
+                        editState = state,
                         errorMessage = "Invalid or unreadable image: ${decodeResult.reason}",
                     )
                 }
@@ -469,6 +560,7 @@ class PhotoEditorViewModel(
         _uiState.update { it.copy(editState = undone, isPreviewingOriginal = false) }
         syncStateFromHistory(hasUnsaved = true)
         scheduleRender()
+        maybeAutosave()
     }
 
     fun redo() {
@@ -476,6 +568,7 @@ class PhotoEditorViewModel(
         _uiState.update { it.copy(editState = redone, isPreviewingOriginal = false) }
         syncStateFromHistory(hasUnsaved = true)
         scheduleRender()
+        maybeAutosave()
     }
 
     fun resetAllAdjustments() {
@@ -489,6 +582,7 @@ class PhotoEditorViewModel(
         }
         syncStateFromHistory(hasUnsaved = true)
         scheduleRender()
+        maybeAutosave()
     }
 
     fun togglePreviewOriginal() {
@@ -539,10 +633,16 @@ class PhotoEditorViewModel(
         }
     }
 
-    fun exportToGallery(format: PhotoExportFormat, quality: Int, fileName: String) {
+    fun exportToGallery(
+        format: PhotoExportFormat,
+        quality: Int,
+        fileName: String,
+        maxEdgePx: Int? = null,
+    ) {
         if (_uiState.value.isExporting) return
         val currentState = _uiState.value.editState
         viewModelScope.launch {
+            val fallbackUri = currentState.sourceAssetId?.let { mediaLibraryRepository.getAssetById(it)?.sourceUri }
             _uiState.update {
                 it.copy(
                     isExporting = true,
@@ -558,6 +658,8 @@ class PhotoEditorViewModel(
                 format = format,
                 quality = quality,
                 outputFileName = fileName,
+                maxEdgePx = maxEdgePx,
+                fallbackUriString = fallbackUri,
             ) { progress, label ->
                 _uiState.update { it.copy(exportProgress = progress, exportStageLabel = label) }
             }
@@ -570,10 +672,12 @@ class PhotoEditorViewModel(
         displayName: String,
         format: PhotoExportFormat,
         quality: Int,
+        maxEdgePx: Int? = null,
     ) {
         if (_uiState.value.isExporting) return
         val currentState = _uiState.value.editState
         viewModelScope.launch {
+            val fallbackUri = currentState.sourceAssetId?.let { mediaLibraryRepository.getAssetById(it)?.sourceUri }
             _uiState.update {
                 it.copy(
                     isExporting = true,
@@ -590,6 +694,8 @@ class PhotoEditorViewModel(
                 displayName = displayName,
                 format = format,
                 quality = quality,
+                maxEdgePx = maxEdgePx,
+                fallbackUriString = fallbackUri,
             ) { progress, label ->
                 _uiState.update { it.copy(exportProgress = progress, exportStageLabel = label) }
             }

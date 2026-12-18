@@ -28,3 +28,11 @@
 - Lightweight `PhotoEditHistory` undo/redo/reset stack (parameter snapshots only, zero duplicate full-res bitmaps) plus Compare Original preview toggle and `ProjectManifest.photoState` project save/reopen persistence.
 - Real verified JPEG/PNG/WebP export to `MediaStore` (`Pictures/Dauson Studio`) or SAF `CreateDocument` with storage headroom check and progress feedback.
 - `Phase3PhotoStudioTest` JVM unit test suite.
+
+## [Photo Studio — Milestone 1] — 2026-12-18
+### Fixed & Improved
+- Resolved `"Invalid or unreadable image: Unable to open image stream."` root causes by atomically mirroring imported Photo Picker and SAF URIs into isolated `dauson_media_links` storage during import (`LocalStorageManager.mirrorAndInspectPhotoUri`), adding `openAssetFileDescriptor` and bare-path stream fallbacks, and rejecting corrupted/0-byte/unsupported files before project creation.
+- Added missing-photo relink recovery in `PhotoEditorViewModel` & `PhotoEditorPanels` that preserves all saved non-destructive edits while restoring access, plus an always-accessible photo import/switch button in the inspector.
+- Enhanced `PhotoProcessingEngine` & `PhotoExportDialog` with user-selectable export resolution presets (`Canvas`, `2048px Max`, `1080px Max`), sanitized filenames, `MediaStore` metadata population (`WIDTH`, `HEIGHT`, `DATE_TAKEN`, `SIZE`) + post-export verification, `WEBP_LOSSLESS` support at 100% quality (Android 11+), and original-file overwrite prevention.
+- Autosaved undo, redo, and reset transitions when autosave is enabled so reopened projects preserve exact history states.
+- Deferred all Video Studio / Audio Studio work and removed temporary Media3 dependencies so Photo Studio Milestone 1 stays isolated and clean.

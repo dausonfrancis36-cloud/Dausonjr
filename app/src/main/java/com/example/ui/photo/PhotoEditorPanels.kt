@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SaveAlt
@@ -103,6 +104,8 @@ internal fun PhotoPreviewStage(
     state: PhotoEditorUiState,
     onPickPhotoPicker: () -> Unit,
     onPickSafDocument: () -> Unit,
+    onRelinkPicker: () -> Unit,
+    onRelinkSaf: () -> Unit,
     onSelectLibraryPhoto: (MediaAsset) -> Unit,
     onToggleCompareOriginal: () -> Unit,
     onUpdateCropLive: (NormalizedCropRect) -> Unit,
@@ -133,6 +136,15 @@ internal fun PhotoPreviewStage(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+
+            bitmap == null && state.isSourceMissing -> {
+                MissingPhotoRelinkCard(
+                    fileName = state.editState.sourceDisplayName.ifBlank { "Saved photo" },
+                    onRelinkPicker = onRelinkPicker,
+                    onRelinkSaf = onRelinkSaf,
+                    onImportNewPicker = onPickPhotoPicker,
+                )
             }
 
             bitmap == null -> {
@@ -498,6 +510,65 @@ private fun EmptyPhotoImportCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun MissingPhotoRelinkCard(
+    fileName: String,
+    onRelinkPicker: () -> Unit,
+    onRelinkSaf: () -> Unit,
+    onImportNewPicker: () -> Unit,
+) {
+    val studioColors = LocalStudioColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Link,
+            contentDescription = null,
+            tint = studioColors.warningAccent,
+            modifier = Modifier.size(44.dp),
+        )
+        Text(
+            text = "Source Photo Unavailable",
+            style = MaterialTheme.typography.titleLarge,
+        )
+        Text(
+            text = "'$fileName' could not be accessed (file moved, deleted, or URI permission expired). Your project's non-destructive edits remain safely preserved—relink the photo to continue.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Button(
+                onClick = onRelinkPicker,
+                modifier = Modifier.testTag("photo_relink_picker_button"),
+            ) {
+                Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(6.dp))
+                Text("Relink Photo")
+            }
+            OutlinedButton(
+                onClick = onRelinkSaf,
+                modifier = Modifier.testTag("photo_relink_saf_button"),
+            ) {
+                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(6.dp))
+                Text("Relink from Files")
+            }
+            TextButton(onClick = onImportNewPicker) {
+                Text("Import New Photo")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 internal fun CropAndTransformPanel(
     editState: PhotoEditState,
     onSelectAspect: (CropAspectPreset) -> Unit,
@@ -856,16 +927,29 @@ internal fun PhotoExportDialog(
     exportProgress: Float,
     exportStageLabel: String,
     onDismiss: () -> Unit,
-    onExportToGallery: (PhotoExportFormat, Int, String) -> Unit,
-    onLaunchSaveAsPicker: (PhotoExportFormat, Int, String) -> Unit,
+    onExportToGallery: (PhotoExportFormat, Int, String, Int?) -> Unit,
+    onLaunchSaveAsPicker: (PhotoExportFormat, Int, String, Int?) -> Unit,
 ) {
     var selectedFormat by remember { mutableStateOf(PhotoExportFormat.JPEG) }
     var qualityPercent by remember { mutableIntStateOf(92) }
     var qualitySlider by remember { mutableFloatStateOf(92f) }
+    var selectedMaxEdge by remember { mutableStateOf<Int?>(null) }
     var fileName by remember(defaultFileName) {
         mutableStateOf(defaultFileName.substringBeforeLast('.').ifBlank { "dauson_photo" } + "_edited")
     }
     val supportsDirectGallery = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+
+    val (resolvedOutW, resolvedOutH) = PhotoColorMath.fitWithinMaxDimensions(
+        width = outputWidth,
+        height = outputHeight,
+        maxEdgePx = selectedMaxEdge,
+    )
+
+    val resolutionPresets: List<Pair<String, Int?>> = listOf(
+        "Canvas" to null,
+        "2048px Max" to 2048,
+        "1080px Max" to 1080,
+    )
 
     AlertDialog(
         onDismissRequest = { if (!isExporting) onDismiss() },
@@ -879,7 +963,7 @@ internal fun PhotoExportDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 StudioBadge(
-                    text = "OUTPUT: ${outputWidth}×${outputHeight} px",
+                    text = "OUTPUT: ${resolvedOutW}×${resolvedOutH} px",
                     accentColor = LocalStudioColors.current.photoAccent,
                     containerColor = LocalStudioColors.current.photoContainer,
                 )
@@ -906,6 +990,21 @@ internal fun PhotoExportDialog(
                             onClick = { if (!isExporting) selectedFormat = format },
                             label = { Text(format.label) },
                             modifier = Modifier.testTag("photo_export_format_${format.name.lowercase()}"),
+                        )
+                    }
+                }
+
+                Text(text = "Resolution", style = MaterialTheme.typography.labelLarge)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    resolutionPresets.forEach { (label, capPx) ->
+                        FilterChip(
+                            selected = selectedMaxEdge == capPx,
+                            onClick = { if (!isExporting) selectedMaxEdge = capPx },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("photo_export_res_${capPx ?: "canvas"}"),
                         )
                     }
                 }
@@ -951,7 +1050,7 @@ internal fun PhotoExportDialog(
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
-                    onClick = { onLaunchSaveAsPicker(selectedFormat, qualityPercent, fileName) },
+                    onClick = { onLaunchSaveAsPicker(selectedFormat, qualityPercent, fileName, selectedMaxEdge) },
                     enabled = !isExporting && fileName.isNotBlank(),
                     modifier = Modifier.testTag("photo_export_save_as_button"),
                 ) {
@@ -961,7 +1060,7 @@ internal fun PhotoExportDialog(
                 }
                 if (supportsDirectGallery) {
                     Button(
-                        onClick = { onExportToGallery(selectedFormat, qualityPercent, fileName) },
+                        onClick = { onExportToGallery(selectedFormat, qualityPercent, fileName, selectedMaxEdge) },
                         enabled = !isExporting && fileName.isNotBlank(),
                         modifier = Modifier.testTag("photo_export_gallery_button"),
                     ) {

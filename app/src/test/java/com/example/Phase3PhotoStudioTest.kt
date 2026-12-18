@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.photo.PhotoProcessingEngine
 import com.example.data.repository.MediaLibraryRepository
 import com.example.domain.capabilities.FeatureGate
 import com.example.domain.capabilities.StudioFeature
@@ -32,24 +33,46 @@ class Phase3PhotoStudioTest {
     @Test
     fun `photo import MIME validation accepts JPEG PNG WebP and rejects invalid formats`() {
         assertTrue(MediaLibraryRepository.isSupportedMimeType("image/jpeg", MediaType.PHOTO))
+        assertTrue(MediaLibraryRepository.isSupportedMimeType("image/jpg", MediaType.PHOTO))
         assertTrue(MediaLibraryRepository.isSupportedMimeType("image/png", MediaType.PHOTO))
         assertTrue(MediaLibraryRepository.isSupportedMimeType("image/webp", MediaType.PHOTO))
+        assertTrue(MediaLibraryRepository.isSupportedMimeType("image/*", MediaType.PHOTO))
+        assertTrue(MediaLibraryRepository.isSupportedMimeType(null, MediaType.PHOTO))
+        assertFalse(MediaLibraryRepository.isSupportedMimeType("image/gif", MediaType.PHOTO))
+        assertFalse(MediaLibraryRepository.isSupportedMimeType("image/svg+xml", MediaType.PHOTO))
         assertFalse(MediaLibraryRepository.isSupportedMimeType("application/pdf", MediaType.PHOTO))
         assertFalse(MediaLibraryRepository.isSupportedMimeType("video/mp4", MediaType.PHOTO))
         assertFalse(MediaLibraryRepository.isSupportedMimeType("audio/mpeg", MediaType.PHOTO))
     }
 
     @Test
+    fun `export filename sanitization strips extensions and unsafe characters cleanly`() {
+        assertEquals("vacation", PhotoProcessingEngine.sanitizeExportBaseName("vacation.jpg"))
+        assertEquals("portrait", PhotoProcessingEngine.sanitizeExportBaseName("portrait.WEBP"))
+        assertEquals("my_shot_01", PhotoProcessingEngine.sanitizeExportBaseName("my/shot:01.png"))
+        assertTrue(PhotoProcessingEngine.sanitizeExportBaseName("   ").startsWith("dauson_photo_"))
+    }
+
+    @Test
+    fun `export resolution cap scales proportionally without upscaling smaller images`() {
+        // 4000x3000 capped at 2048px -> 2048x1536
+        assertEquals(2048 to 1536, PhotoColorMath.fitWithinMaxDimensions(4000, 3000, 2048))
+        // 1920x1080 capped at 1080px -> 1080x608
+        assertEquals(1080 to 608, PhotoColorMath.fitWithinMaxDimensions(1920, 1080, 1080))
+        // Small 800x600 stays 800x600
+        assertEquals(800 to 600, PhotoColorMath.fitWithinMaxDimensions(800, 600, 2048))
+        // Null cap preserves original canvas dimensions
+        assertEquals(4000 to 3000, PhotoColorMath.fitWithinMaxDimensions(4000, 3000, null))
+    }
+
+    @Test
     fun `inSampleSize protects memory on large 12MP and 48MP images`() {
-        // 12MP camera image (4000x3000) targeting 1440px preview -> sample 2
         val sample12Mp = PhotoColorMath.calculateInSampleSize(4000, 3000, 1440)
         assertTrue(sample12Mp >= 2)
 
-        // 48MP camera image (8000x6000) targeting 1080px proxy preview -> sample 4
         val sample48Mp = PhotoColorMath.calculateInSampleSize(8000, 6000, 1080)
         assertTrue(sample48Mp >= 4)
 
-        // Small image (800x600) keeps sample 1
         assertEquals(1, PhotoColorMath.calculateInSampleSize(800, 600, 1440))
     }
 
@@ -92,7 +115,7 @@ class Phase3PhotoStudioTest {
     }
 
     @Test
-    fun `color matrix reflects brightness contrast saturation warmth and filter strength`() {
+    fun `color matrix reflects brightness contrast saturation warmth tint and filter strength`() {
         val defaultMatrix = PhotoColorMath.buildColorMatrix(PhotoEditState())
         assertEquals(1f, defaultMatrix[0], 0.0001f)
         assertEquals(0f, defaultMatrix[4], 0.0001f)
@@ -112,6 +135,9 @@ class Phase3PhotoStudioTest {
         val warmed = PhotoColorMath.buildColorMatrix(PhotoEditState(warmth = 0.8f))
         assertTrue("Positive warmth boosts red gain and lowers blue gain", warmed[0] > 1f && warmed[12] < 1f)
 
+        val tinted = PhotoColorMath.buildColorMatrix(PhotoEditState(tint = 0.8f))
+        assertTrue("Positive magenta tint lowers green gain", tinted[6] < 1f)
+
         val monoHalf = PhotoColorMath.buildColorMatrix(
             PhotoEditState(filter = PhotoFilterPreset.MONO, filterStrength = 0f)
         )
@@ -122,7 +148,7 @@ class Phase3PhotoStudioTest {
     fun `editing history supports reliable undo redo reset and clears redo on new edit`() {
         val initial = PhotoEditState(
             sourceAssetId = "asset-99",
-            sourceUri = "content://photos/99",
+            sourceUri = "file:///data/user/0/com.aistudio/files/dauson_media_links/asset-99.jpg",
             sourceDisplayName = "sunset.jpg",
             sourceWidth = 1920,
             sourceHeight = 1080,
@@ -156,15 +182,15 @@ class Phase3PhotoStudioTest {
         assertNotNull(reset)
         assertEquals(0f, reset!!.brightness, 0.001f)
         assertEquals(1f, reset.saturation, 0.001f)
-        assertEquals("content://photos/99", reset.sourceUri)
+        assertEquals(initial.sourceUri, reset.sourceUri)
         assertEquals(branched, history.undo())
     }
 
     @Test
-    fun `project manifest saves and restores full non-destructive photo state`() {
+    fun `project manifest saves reopens and preserves adjustments across source relink`() {
         val photoState = PhotoEditState(
             sourceAssetId = "photo-1",
-            sourceUri = "content://media/external/images/42",
+            sourceUri = "file:///app/dauson_media_links/photo-1.webp",
             sourceDisplayName = "portrait.webp",
             sourceWidth = 2400,
             sourceHeight = 3200,
@@ -200,6 +226,15 @@ class Phase3PhotoStudioTest {
         assertEquals(manifest, reopened)
         assertEquals(photoState, reopened.photoState)
 
+        // Relinking a missing source updates URI/metadata without altering non-destructive adjustments
+        val relinked = reopened.photoState!!.copy(
+            sourceUri = "file:///app/dauson_media_links/photo-1-relinked.webp",
+        )
+        assertEquals(0.15f, relinked.brightness, 0.001f)
+        assertEquals(PhotoFilterPreset.WARM_FILM, relinked.filter)
+        assertEquals(3, relinked.rotationQuarterTurns)
+        assertTrue(relinked.flipHorizontal)
+
         // Legacy Phase 1/2 manifest without photoState still decodes cleanly
         val legacyJson = """{"schemaVersion":1,"projectId":"old-1","studioType":"PHOTO"}"""
         val legacy = json.decodeFromString<ProjectManifest>(legacyJson)
@@ -207,13 +242,14 @@ class Phase3PhotoStudioTest {
     }
 
     @Test
-    fun `feature gate integrates Phase 3 photo tools and keeps unfinished tools non-functional`() {
+    fun `feature gate integrates photo MVP tools and keeps unimplemented tools gated`() {
         assertTrue(FeatureGate.getFeatureAccess(StudioFeature.PHOTO_CROP_ROTATE, EditingMode.STANDARD).isUsableNow)
         assertTrue(FeatureGate.getFeatureAccess(StudioFeature.PHOTO_BASIC_ADJUSTMENTS, EditingMode.STANDARD).isUsableNow)
         assertTrue(FeatureGate.getFeatureAccess(StudioFeature.PHOTO_CROP_ROTATE, EditingMode.PROFESSIONAL).isUsableNow)
         assertTrue(FeatureGate.getFeatureAccess(StudioFeature.PHOTO_BASIC_ADJUSTMENTS, EditingMode.ADVANCED).isUsableNow)
 
-        // Unimplemented Pro/Adv photo tools must not report isUsableNow = true
+        // Unimplemented Photo tools must not report isUsableNow = true
+        assertFalse(FeatureGate.getFeatureAccess(StudioFeature.PHOTO_TEXT_OVERLAYS, EditingMode.ADVANCED).isUsableNow)
         assertFalse(FeatureGate.getFeatureAccess(StudioFeature.PHOTO_LAYERS_MASKS, EditingMode.ADVANCED).isUsableNow)
         assertFalse(FeatureGate.getFeatureAccess(StudioFeature.PHOTO_CURVES_HSL, EditingMode.ADVANCED).isUsableNow)
         assertFalse(FeatureGate.getFeatureAccess(StudioFeature.PHOTO_RAW_NONDESTRUCTIVE, EditingMode.ADVANCED).isUsableNow)

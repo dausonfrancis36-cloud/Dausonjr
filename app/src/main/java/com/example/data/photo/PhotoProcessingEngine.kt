@@ -21,6 +21,7 @@ import com.example.domain.photo.PhotoColorMath
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.InputStream
 import java.io.OutputStream
 import kotlin.math.roundToInt
@@ -33,10 +34,14 @@ sealed interface PhotoDecodeResult {
         val orientedSourceWidth: Int,
         val orientedSourceHeight: Int,
         val mimeType: String,
+        val resolvedUriString: String,
     ) : PhotoDecodeResult
 
     data class UnsupportedFormat(val mimeType: String) : PhotoDecodeResult
-    data class InvalidImage(val reason: String) : PhotoDecodeResult
+    data class InvalidImage(
+        val reason: String,
+        val isMissingOrRevoked: Boolean = false,
+    ) : PhotoDecodeResult
 }
 
 sealed interface PhotoExportResult {
@@ -76,27 +81,60 @@ class PhotoProcessingEngine(
     suspend fun loadPreviewBitmap(
         uriString: String,
         maxPreviewDimension: Int = 1440,
+        fallbackUriString: String? = null,
     ): PhotoDecodeResult = withContext(Dispatchers.IO) {
-        runCatching {
-            val uri = Uri.parse(uriString)
-            val resolvedMime = context.contentResolver.getType(uri)?.lowercase()
-            if (resolvedMime != null && resolvedMime != "image/*" && resolvedMime !in supportedDecodeMimes) {
-                return@withContext PhotoDecodeResult.UnsupportedFormat(resolvedMime)
+        val candidates = listOfNotNull(uriString, fallbackUriString).distinct()
+        var lastFailure: PhotoDecodeResult = PhotoDecodeResult.InvalidImage(
+            reason = "No image source specified.",
+            isMissingOrRevoked = true,
+        )
+        for (candidate in candidates) {
+            val result = loadSingleSourcePreview(candidate, maxPreviewDimension)
+            if (result is PhotoDecodeResult.Success) return@withContext result
+            lastFailure = result
+        }
+        lastFailure
+    }
+
+    private fun loadSingleSourcePreview(
+        uriString: String,
+        maxPreviewDimension: Int,
+    ): PhotoDecodeResult {
+        return try {
+            val uri = parseFlexibleUri(uriString)
+            val resolvedMime = runCatching { context.contentResolver.getType(uri)?.lowercase() }.getOrNull()
+            if (resolvedMime != null &&
+                resolvedMime != "image/*" &&
+                resolvedMime != "application/octet-stream" &&
+                resolvedMime !in supportedDecodeMimes
+            ) {
+                return PhotoDecodeResult.UnsupportedFormat(resolvedMime)
             }
 
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            openUriStream(uri)?.use { stream ->
+            val openedBounds = openReadableStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, boundsOpts)
-            } ?: return@withContext PhotoDecodeResult.InvalidImage("Unable to open image stream.")
+                true
+            } ?: false
+
+            if (!openedBounds) {
+                return PhotoDecodeResult.InvalidImage(
+                    reason = "Unable to open image stream. The file may have been moved or permission expired.",
+                    isMissingOrRevoked = true,
+                )
+            }
 
             val rawW = boundsOpts.outWidth
             val rawH = boundsOpts.outHeight
             val detectedMime = boundsOpts.outMimeType?.lowercase() ?: resolvedMime ?: "unknown"
             if (rawW <= 0 || rawH <= 0) {
-                return@withContext PhotoDecodeResult.InvalidImage("File does not contain valid image dimensions.")
+                return PhotoDecodeResult.InvalidImage(
+                    reason = "File is empty or does not contain valid image dimensions.",
+                    isMissingOrRevoked = false,
+                )
             }
             if (detectedMime != "unknown" && detectedMime !in supportedDecodeMimes) {
-                return@withContext PhotoDecodeResult.UnsupportedFormat(detectedMime)
+                return PhotoDecodeResult.UnsupportedFormat(detectedMime)
             }
 
             val exifOrientation = readExifOrientation(uri)
@@ -115,9 +153,12 @@ class PhotoProcessingEngine(
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
 
-            val decoded = openUriStream(uri)?.use { stream ->
+            val decoded = openReadableStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, decodeOpts)
-            } ?: return@withContext PhotoDecodeResult.InvalidImage("Image decoding returned no bitmap.")
+            } ?: return PhotoDecodeResult.InvalidImage(
+                reason = "Image decoding returned no bitmap.",
+                isMissingOrRevoked = false,
+            )
 
             val upright = applyExifOrientation(decoded, exifOrientation)
             if (upright !== decoded) {
@@ -131,13 +172,28 @@ class PhotoProcessingEngine(
                 orientedSourceWidth = orientedW,
                 orientedSourceHeight = orientedH,
                 mimeType = detectedMime,
+                resolvedUriString = uriString,
             )
-        }.getOrElse { error ->
-            if (error is OutOfMemoryError) {
-                PhotoDecodeResult.InvalidImage("Image exceeds available memory even after downsampling.")
-            } else {
-                PhotoDecodeResult.InvalidImage(error.localizedMessage ?: "Failed to decode photo.")
-            }
+        } catch (sec: SecurityException) {
+            PhotoDecodeResult.InvalidImage(
+                reason = "Read permission for this photo expired or was denied. Relink the photo to continue.",
+                isMissingOrRevoked = true,
+            )
+        } catch (fnf: FileNotFoundException) {
+            PhotoDecodeResult.InvalidImage(
+                reason = "Source photo file was not found. Relink or import another photo.",
+                isMissingOrRevoked = true,
+            )
+        } catch (oom: OutOfMemoryError) {
+            PhotoDecodeResult.InvalidImage(
+                reason = "Image exceeds available memory even after downsampling.",
+                isMissingOrRevoked = false,
+            )
+        } catch (error: Exception) {
+            PhotoDecodeResult.InvalidImage(
+                reason = error.localizedMessage ?: "Failed to decode photo.",
+                isMissingOrRevoked = false,
+            )
         }
     }
 
@@ -167,7 +223,6 @@ class PhotoProcessingEngine(
             state = effectiveState.copy(resizeWidth = null, resizeHeight = null),
         )
 
-        // When user sets a resize target, preserve resize aspect ratio if it differs cleanly from crop
         val resizeAspectAdjusted = if (applyCrop && (effectiveState.resizeWidth != null || effectiveState.resizeHeight != null)) {
             val (finalW, finalH) = PhotoColorMath.computeTargetOutputDimensions(
                 sourceWidth = effectiveState.sourceWidth.takeIf { it > 0 } ?: basePreviewBitmap.width,
@@ -192,9 +247,11 @@ class PhotoProcessingEngine(
         format: PhotoExportFormat,
         quality: Int,
         outputFileName: String,
+        maxEdgePx: Int? = null,
+        fallbackUriString: String? = null,
         onProgress: (Float, String) -> Unit = { _, _ -> },
     ): PhotoExportResult = withContext(Dispatchers.IO) {
-        val sourceUri = state.sourceUri
+        val sourceUri = state.sourceUri ?: fallbackUriString
             ?: return@withContext PhotoExportResult.Failure("No source photo selected.")
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -206,20 +263,22 @@ class PhotoProcessingEngine(
 
         val (renderedBitmap, outW, outH) = prepareExportBitmap(
             sourceUri = sourceUri,
+            fallbackUriString = fallbackUriString,
             state = state,
+            maxEdgePx = maxEdgePx,
             onProgress = onProgress,
         ) ?: return@withContext PhotoExportResult.Failure("Could not decode or render source photo for export.")
 
         val resolver = context.contentResolver
-        val cleanBaseName = outputFileName.trim()
-            .ifBlank { "dauson_photo_${System.currentTimeMillis()}" }
-            .removeSuffix(".${format.extension}")
-        val displayName = "$cleanBaseName.${format.extension}"
+        val displayName = "${sanitizeExportBaseName(outputFileName)}.${format.extension}"
 
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
             put(MediaStore.Images.Media.MIME_TYPE, format.mimeType)
             put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Dauson Studio")
+            put(MediaStore.Images.Media.WIDTH, outW)
+            put(MediaStore.Images.Media.HEIGHT, outH)
+            put(MediaStore.Images.Media.DATE_TAKEN, System.currentTimeMillis())
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }
 
@@ -243,21 +302,29 @@ class PhotoProcessingEngine(
                 onProgress(0.95f, "Finalizing gallery entry...")
                 val finalizeValues = ContentValues().apply {
                     put(MediaStore.Images.Media.IS_PENDING, 0)
+                    put(MediaStore.Images.Media.SIZE, writtenBytes)
                 }
                 resolver.update(insertedUri, finalizeValues, null, null)
-                onProgress(1.0f, "Export verified")
-                PhotoExportResult.Success(
-                    outputUri = insertedUri.toString(),
-                    outputDisplayName = displayName,
-                    outputWidth = outW,
-                    outputHeight = outH,
-                    bytesWritten = writtenBytes,
-                    format = format,
-                )
+
+                val verified = openReadableStream(insertedUri)?.use { it.read() != -1 } ?: false
+                if (!verified) {
+                    runCatching { resolver.delete(insertedUri, null, null) }
+                    PhotoExportResult.Failure("Exported gallery entry could not be verified.")
+                } else {
+                    onProgress(1.0f, "Export verified")
+                    PhotoExportResult.Success(
+                        outputUri = insertedUri.toString(),
+                        outputDisplayName = displayName,
+                        outputWidth = outW,
+                        outputHeight = outH,
+                        bytesWritten = writtenBytes,
+                        format = format,
+                    )
+                }
             }
         } catch (oom: OutOfMemoryError) {
             runCatching { resolver.delete(insertedUri, null, null) }
-            PhotoExportResult.Failure("Insufficient RAM during ${format.label} compression. Try a smaller resize dimension.")
+            PhotoExportResult.Failure("Insufficient RAM during ${format.label} compression. Try a smaller export resolution.")
         } catch (e: Exception) {
             runCatching { resolver.delete(insertedUri, null, null) }
             PhotoExportResult.Failure(e.localizedMessage ?: "Export failed while writing to gallery.")
@@ -272,23 +339,33 @@ class PhotoProcessingEngine(
         displayName: String,
         format: PhotoExportFormat,
         quality: Int,
+        maxEdgePx: Int? = null,
+        fallbackUriString: String? = null,
         onProgress: (Float, String) -> Unit = { _, _ -> },
     ): PhotoExportResult = withContext(Dispatchers.IO) {
-        val sourceUri = state.sourceUri
+        val sourceUri = state.sourceUri ?: fallbackUriString
             ?: return@withContext PhotoExportResult.Failure("No source photo selected.")
+
+        if (targetUri.toString() == sourceUri || targetUri.toString() == fallbackUriString) {
+            return@withContext PhotoExportResult.Failure("Cannot overwrite the original imported photo. Choose a new destination file.")
+        }
 
         val storageCheck = checkStorageHeadroom(estimatedRequiredMb = 24L)
         if (storageCheck != null) return@withContext storageCheck
 
         val (renderedBitmap, outW, outH) = prepareExportBitmap(
             sourceUri = sourceUri,
+            fallbackUriString = fallbackUriString,
             state = state,
+            maxEdgePx = maxEdgePx,
             onProgress = onProgress,
         ) ?: return@withContext PhotoExportResult.Failure("Could not decode or render source photo for export.")
 
         return@withContext try {
             onProgress(0.75f, "Encoding ${format.label} image...")
-            val writtenBytes = context.contentResolver.openOutputStream(targetUri, "w")?.use { out ->
+            val writtenBytes = context.contentResolver.openOutputStream(targetUri, "wt")?.use { out ->
+                compressBitmapAndCount(renderedBitmap, format, quality, out)
+            } ?: context.contentResolver.openOutputStream(targetUri, "w")?.use { out ->
                 compressBitmapAndCount(renderedBitmap, format, quality, out)
             } ?: -1L
 
@@ -296,7 +373,7 @@ class PhotoProcessingEngine(
                 PhotoExportResult.Failure("Written output file contained 0 bytes.")
             } else {
                 onProgress(0.95f, "Verifying saved file...")
-                val readable = context.contentResolver.openInputStream(targetUri)?.use { input ->
+                val readable = openReadableStream(targetUri)?.use { input ->
                     input.read() != -1
                 } ?: false
                 if (!readable) {
@@ -314,7 +391,7 @@ class PhotoProcessingEngine(
                 }
             }
         } catch (oom: OutOfMemoryError) {
-            PhotoExportResult.Failure("Insufficient memory during export. Try lowering resize dimensions.")
+            PhotoExportResult.Failure("Insufficient memory during export. Try lowering export resolution.")
         } catch (e: Exception) {
             PhotoExportResult.Failure(e.localizedMessage ?: "Export failed while saving file.")
         } finally {
@@ -323,16 +400,18 @@ class PhotoProcessingEngine(
     }
 
     /**
-     * Also exposed for local/internal file export & unit verification cleanly.
+     * Local/internal file export & unit verification cleanly.
      */
     suspend fun exportToLocalFile(
         state: PhotoEditState,
         outputFile: File,
         format: PhotoExportFormat,
         quality: Int,
+        maxEdgePx: Int? = null,
+        fallbackUriString: String? = null,
         onProgress: (Float, String) -> Unit = { _, _ -> },
     ): PhotoExportResult = withContext(Dispatchers.IO) {
-        val sourceUri = state.sourceUri
+        val sourceUri = state.sourceUri ?: fallbackUriString
             ?: return@withContext PhotoExportResult.Failure("No source photo selected.")
 
         val storageCheck = checkStorageHeadroom(estimatedRequiredMb = 16L)
@@ -340,7 +419,9 @@ class PhotoProcessingEngine(
 
         val (renderedBitmap, outW, outH) = prepareExportBitmap(
             sourceUri = sourceUri,
+            fallbackUriString = fallbackUriString,
             state = state,
+            maxEdgePx = maxEdgePx,
             onProgress = onProgress,
         ) ?: return@withContext PhotoExportResult.Failure("Could not decode source image.")
 
@@ -374,58 +455,75 @@ class PhotoProcessingEngine(
 
     private fun prepareExportBitmap(
         sourceUri: String,
+        fallbackUriString: String?,
         state: PhotoEditState,
+        maxEdgePx: Int?,
         onProgress: (Float, String) -> Unit,
     ): Triple<Bitmap, Int, Int>? {
         onProgress(0.15f, "Decoding source photo...")
-        val uri = Uri.parse(sourceUri)
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        openUriStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, boundsOpts)
-        } ?: return null
+        val candidates = listOfNotNull(sourceUri, fallbackUriString).distinct()
 
-        val rawW = boundsOpts.outWidth
-        val rawH = boundsOpts.outHeight
-        if (rawW <= 0 || rawH <= 0) return null
+        for (candidate in candidates) {
+            val uri = parseFlexibleUri(candidate)
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            val boundsRead = runCatching {
+                openReadableStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, boundsOpts)
+                    true
+                } ?: false
+            }.getOrDefault(false)
 
-        val exifOrientation = readExifOrientation(uri)
-        val swapsAxes = exifSwapsAxes(exifOrientation)
-        val orientedW = if (swapsAxes) rawH else rawW
-        val orientedH = if (swapsAxes) rawW else rawH
+            if (!boundsRead) continue
+            val rawW = boundsOpts.outWidth
+            val rawH = boundsOpts.outHeight
+            if (rawW <= 0 || rawH <= 0) continue
 
-        val (targetOutW, targetOutH) = PhotoColorMath.computeTargetOutputDimensions(
-            sourceWidth = orientedW,
-            sourceHeight = orientedH,
-            state = state,
-        )
-        // Guard against extreme 48MP/108MP allocations on 6GB RAM devices
-        val cappedOut = fitWithinMax(targetOutW, targetOutH, MAX_EXPORT_DIMENSION)
-        val sampleTarget = maxOf(cappedOut.first, cappedOut.second, 2048).coerceAtMost(MAX_EXPORT_DIMENSION)
-        val inSampleSize = PhotoColorMath.calculateInSampleSize(rawW, rawH, sampleTarget)
+            val exifOrientation = readExifOrientation(uri)
+            val swapsAxes = exifSwapsAxes(exifOrientation)
+            val orientedW = if (swapsAxes) rawH else rawW
+            val orientedH = if (swapsAxes) rawW else rawH
 
-        val decodeOpts = BitmapFactory.Options().apply {
-            this.inSampleSize = inSampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val decoded = openUriStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOpts)
-        } ?: return null
-
-        val upright = applyExifOrientation(decoded, exifOrientation)
-        if (upright !== decoded) decoded.recycle()
-
-        onProgress(0.45f, "Applying crop, transform & color adjustments...")
-        val rendered = try {
-            renderBitmapSinglePass(
-                sourceBitmap = upright,
+            val (baseTargetW, baseTargetH) = PhotoColorMath.computeTargetOutputDimensions(
+                sourceWidth = orientedW,
+                sourceHeight = orientedH,
                 state = state,
-                outputWidth = cappedOut.first,
-                outputHeight = cappedOut.second,
             )
-        } finally {
-            upright.recycle()
+            val (cappedExportW, cappedExportH) = PhotoColorMath.fitWithinMaxDimensions(
+                width = baseTargetW,
+                height = baseTargetH,
+                maxEdgePx = maxEdgePx ?: MAX_EXPORT_DIMENSION,
+            )
+            val cappedOut = fitWithinMax(cappedExportW, cappedExportH, MAX_EXPORT_DIMENSION)
+            val sampleTarget = maxOf(cappedOut.first, cappedOut.second, 2048).coerceAtMost(MAX_EXPORT_DIMENSION)
+            val inSampleSize = PhotoColorMath.calculateInSampleSize(rawW, rawH, sampleTarget)
+
+            val decodeOpts = BitmapFactory.Options().apply {
+                this.inSampleSize = inSampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = runCatching {
+                openReadableStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, decodeOpts)
+                }
+            }.getOrNull() ?: continue
+
+            val upright = applyExifOrientation(decoded, exifOrientation)
+            if (upright !== decoded) decoded.recycle()
+
+            onProgress(0.45f, "Applying crop, transform & color adjustments...")
+            val rendered = try {
+                renderBitmapSinglePass(
+                    sourceBitmap = upright,
+                    state = state,
+                    outputWidth = cappedOut.first,
+                    outputHeight = cappedOut.second,
+                )
+            } finally {
+                upright.recycle()
+            }
+            return Triple(rendered, cappedOut.first, cappedOut.second)
         }
-        return Triple(rendered, cappedOut.first, cappedOut.second)
+        return null
     }
 
     internal fun renderBitmapSinglePass(
@@ -494,7 +592,7 @@ class PhotoProcessingEngine(
             PhotoExportFormat.PNG -> Bitmap.CompressFormat.PNG
             PhotoExportFormat.WEBP -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    Bitmap.CompressFormat.WEBP_LOSSY
+                    if (clampedQuality >= 100) Bitmap.CompressFormat.WEBP_LOSSLESS else Bitmap.CompressFormat.WEBP_LOSSY
                 } else {
                     @Suppress("DEPRECATION")
                     Bitmap.CompressFormat.WEBP
@@ -517,20 +615,42 @@ class PhotoProcessingEngine(
         }
     }
 
-    private fun openUriStream(uri: Uri): InputStream? =
-        if (uri.scheme == "file") {
-            uri.path?.let { path -> File(path).takeIf { it.exists() }?.inputStream() }
+    private fun parseFlexibleUri(uriString: String): Uri {
+        val trimmed = uriString.trim()
+        return if (trimmed.startsWith("/")) {
+            Uri.fromFile(File(trimmed))
         } else {
-            context.contentResolver.openInputStream(uri)
+            Uri.parse(trimmed)
+        }
+    }
+
+    private fun openReadableStream(uri: Uri): InputStream? {
+        val scheme = uri.scheme?.lowercase()
+        if (scheme == "file" || scheme.isNullOrBlank()) {
+            val file = uri.path?.let { File(it) } ?: return null
+            return if (file.exists() && file.canRead()) file.inputStream() else null
         }
 
+        val resolver = context.contentResolver
+        return resolver.openInputStream(uri)
+            ?: runCatching { resolver.openAssetFileDescriptor(uri, "r")?.createInputStream() }.getOrNull()
+    }
+
     private fun readExifOrientation(uri: Uri): Int = runCatching {
-        openUriStream(uri)?.use { stream ->
-            ExifInterface(stream).getAttributeInt(
+        val scheme = uri.scheme?.lowercase()
+        if ((scheme == "file" || scheme.isNullOrBlank()) && !uri.path.isNullOrBlank()) {
+            ExifInterface(uri.path!!).getAttributeInt(
                 ExifInterface.TAG_ORIENTATION,
                 ExifInterface.ORIENTATION_NORMAL,
             )
-        } ?: ExifInterface.ORIENTATION_NORMAL
+        } else {
+            openReadableStream(uri)?.use { stream ->
+                ExifInterface(stream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL,
+                )
+            } ?: ExifInterface.ORIENTATION_NORMAL
+        }
     }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
 
     private fun exifSwapsAxes(orientation: Int): Boolean = when (orientation) {
@@ -600,5 +720,15 @@ class PhotoProcessingEngine(
 
     companion object {
         const val MAX_EXPORT_DIMENSION = 4096
+
+        fun sanitizeExportBaseName(rawName: String): String {
+            val trimmed = rawName.trim()
+                .replace(Regex("""[\\/:*?"<>|]"""), "_")
+            val withoutKnownExtension = trimmed.replace(
+                Regex("""\.(jpe?g|png|webp|heic|heif)$""", RegexOption.IGNORE_CASE),
+                "",
+            )
+            return withoutKnownExtension.ifBlank { "dauson_photo_${System.currentTimeMillis()}" }
+        }
     }
 }

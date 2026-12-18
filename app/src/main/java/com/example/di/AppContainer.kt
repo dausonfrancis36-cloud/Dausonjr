@@ -13,7 +13,8 @@ import com.example.data.repository.ProjectRepository
  * Lightweight manual dependency container scoped to the Application lifecycle.
  */
 class AppContainer(context: Context) {
-    private val appContext = context.applicationContext
+    val applicationContext: Context = context.applicationContext
+    private val appContext = applicationContext
 
     val database: DausonDatabase by lazy { DausonDatabase.create(appContext) }
     val storageManager: LocalStorageManager by lazy { LocalStorageManager(appContext) }

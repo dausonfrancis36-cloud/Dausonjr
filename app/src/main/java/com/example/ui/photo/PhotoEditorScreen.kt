@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Crop
@@ -79,6 +80,7 @@ fun PhotoEditorScreen(
     var pendingSafFormat by remember { mutableStateOf(PhotoExportFormat.JPEG) }
     var pendingSafQuality by remember { mutableIntStateOf(92) }
     var pendingSafName by remember { mutableStateOf("dauson_photo_edited") }
+    var pendingSafMaxEdge by remember { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(state.lastExportSuccess) {
         if (state.lastExportSuccess != null) {
@@ -101,6 +103,20 @@ fun PhotoEditorScreen(
         },
     )
 
+    val relinkPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = { uri ->
+            if (uri != null) viewModel.relinkMissingSource(uri) else viewModel.onImportCancelled()
+        },
+    )
+
+    val relinkSafPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri ->
+            if (uri != null) viewModel.relinkMissingSource(uri) else viewModel.onImportCancelled()
+        },
+    )
+
     val exportSaveAsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("image/*"),
         onResult = { uri ->
@@ -111,6 +127,7 @@ fun PhotoEditorScreen(
                     displayName = displayName,
                     format = pendingSafFormat,
                     quality = pendingSafQuality,
+                    maxEdgePx = pendingSafMaxEdge,
                 )
             } else {
                 viewModel.onImportCancelled()
@@ -307,6 +324,12 @@ fun PhotoEditorScreen(
             val launchSaf = {
                 safDocumentPicker.launch(arrayOf("image/jpeg", "image/png", "image/webp", "image/*"))
             }
+            val launchRelinkPicker = {
+                relinkPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
+            val launchRelinkSaf = {
+                relinkSafPicker.launch(arrayOf("image/jpeg", "image/png", "image/webp", "image/*"))
+            }
 
             if (isWideWorkspace) {
                 Row(
@@ -317,6 +340,8 @@ fun PhotoEditorScreen(
                         state = state,
                         onPickPhotoPicker = launchPicker,
                         onPickSafDocument = launchSaf,
+                        onRelinkPicker = launchRelinkPicker,
+                        onRelinkSaf = launchRelinkSaf,
                         onSelectLibraryPhoto = viewModel::loadExistingLibraryPhoto,
                         onToggleCompareOriginal = viewModel::togglePreviewOriginal,
                         onUpdateCropLive = viewModel::updateCropLive,
@@ -348,6 +373,8 @@ fun PhotoEditorScreen(
                         state = state,
                         onPickPhotoPicker = launchPicker,
                         onPickSafDocument = launchSaf,
+                        onRelinkPicker = launchRelinkPicker,
+                        onRelinkSaf = launchRelinkSaf,
                         onSelectLibraryPhoto = viewModel::loadExistingLibraryPhoto,
                         onToggleCompareOriginal = viewModel::togglePreviewOriginal,
                         onUpdateCropLive = viewModel::updateCropLive,
@@ -383,13 +410,14 @@ fun PhotoEditorScreen(
             exportProgress = state.exportProgress,
             exportStageLabel = state.exportStageLabel,
             onDismiss = { showExportDialog = false },
-            onExportToGallery = { format, quality, fileName ->
-                viewModel.exportToGallery(format, quality, fileName)
+            onExportToGallery = { format, quality, fileName, maxEdgePx ->
+                viewModel.exportToGallery(format, quality, fileName, maxEdgePx)
             },
-            onLaunchSaveAsPicker = { format, quality, fileName ->
+            onLaunchSaveAsPicker = { format, quality, fileName, maxEdgePx ->
                 pendingSafFormat = format
                 pendingSafQuality = quality
                 pendingSafName = fileName.trim().ifBlank { "dauson_photo_edited" }
+                pendingSafMaxEdge = maxEdgePx
                 exportSaveAsLauncher.launch("${pendingSafName}.${format.extension}")
             },
         )
@@ -447,6 +475,15 @@ private fun PhotoInspectorContainer(
                             modifier = Modifier.testTag("photo_tab_${tab.name.lowercase()}"),
                         )
                     }
+                }
+                IconButton(
+                    onClick = onPickPhotoPicker,
+                    modifier = Modifier.testTag("photo_inspector_import_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AddPhotoAlternate,
+                        contentDescription = stringResource(R.string.action_import_photo),
+                    )
                 }
             }
 

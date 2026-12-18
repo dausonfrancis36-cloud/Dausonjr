@@ -102,15 +102,15 @@ class Phase2EditingModesTest {
         assertFalse(FeatureGate.hasModeAccess(StudioFeature.VIDEO_COMPOSITING_LUT_PROXY, EditingMode.PROFESSIONAL))
         assertFalse(FeatureGate.hasModeAccess(StudioFeature.AUDIO_AUTOMATION_CHAINS, EditingMode.PROFESSIONAL))
 
-        // Advanced unlocks every registered feature cumulatively; only Phase 3 Photo MVP tools are active now
-        val activePhase3Features = setOf(
+        // Advanced unlocks every registered feature cumulatively; only implemented Photo Studio tools are active now
+        val activeCurrentFeatures = setOf(
             StudioFeature.PHOTO_CROP_ROTATE,
             StudioFeature.PHOTO_BASIC_ADJUSTMENTS,
         )
         StudioFeature.entries.forEach { feature ->
             val state = FeatureGate.getFeatureAccess(feature, EditingMode.ADVANCED)
             assertTrue("Advanced must unlock $feature", state.unlockedByMode)
-            val expectedActive = feature in activePhase3Features
+            val expectedActive = feature in activeCurrentFeatures
             assertEquals(expectedActive, state.implementedInCurrentBuild)
             assertEquals(expectedActive, state.isUsableNow)
         }
