@@ -329,6 +329,74 @@ object PhotoColorMath {
 
     fun presetMatrix(preset: PhotoFilterPreset): FloatArray = when (preset) {
         PhotoFilterPreset.NONE -> identityMatrix()
+        PhotoFilterPreset.NATURAL -> {
+            val s = saturationMatrix(1.08f)
+            val c = floatArrayOf(
+                1.05f, 0f, 0f, 0f, -4f,
+                0f, 1.04f, 0f, 0f, -3f,
+                0f, 0f, 1.02f, 0f, -2f,
+                0f, 0f, 0f, 1f, 0f,
+            )
+            multiplyMatrices(c, s)
+        }
+        PhotoFilterPreset.WARM -> floatArrayOf(
+            1.12f, 0.04f, 0f, 0f, 10f,
+            0.02f, 1.04f, 0f, 0f, 4f,
+            0f, 0f, 0.88f, 0f, -8f,
+            0f, 0f, 0f, 1f, 0f,
+        )
+        PhotoFilterPreset.COOL -> floatArrayOf(
+            0.90f, 0f, 0.03f, 0f, -6f,
+            0f, 1.01f, 0.04f, 0f, 2f,
+            0.02f, 0.05f, 1.14f, 0f, 10f,
+            0f, 0f, 0f, 1f, 0f,
+        )
+        PhotoFilterPreset.VINTAGE -> {
+            val s = saturationMatrix(0.72f)
+            val matte = floatArrayOf(
+                1.02f, 0.05f, 0.02f, 0f, 16f,
+                0.02f, 0.98f, 0.02f, 0f, 14f,
+                0.02f, 0.04f, 0.86f, 0f, 12f,
+                0f, 0f, 0f, 1f, 0f,
+            )
+            multiplyMatrices(matte, s)
+        }
+        PhotoFilterPreset.BLACK_AND_WHITE -> {
+            val bw = saturationMatrix(0f)
+            val contrast = floatArrayOf(
+                1.22f, 0f, 0f, 0f, -24f,
+                0f, 1.22f, 0f, 0f, -24f,
+                0f, 0f, 1.22f, 0f, -24f,
+                0f, 0f, 0f, 1f, 0f,
+            )
+            multiplyMatrices(contrast, bw)
+        }
+        PhotoFilterPreset.CINEMATIC -> {
+            val s = saturationMatrix(0.88f)
+            val tealAmber = floatArrayOf(
+                1.10f, 0.02f, -0.02f, 0f, 2f,
+                0f, 1.02f, 0.04f, 0f, -2f,
+                -0.04f, 0.04f, 1.12f, 0f, 4f,
+                0f, 0f, 0f, 1f, 0f,
+            )
+            val contrast = floatArrayOf(
+                1.14f, 0f, 0f, 0f, -14f,
+                0f, 1.14f, 0f, 0f, -14f,
+                0f, 0f, 1.14f, 0f, -14f,
+                0f, 0f, 0f, 1f, 0f,
+            )
+            multiplyMatrices(contrast, multiplyMatrices(tealAmber, s))
+        }
+        PhotoFilterPreset.PORTRAIT -> {
+            val s = saturationMatrix(0.95f)
+            val softWarm = floatArrayOf(
+                1.05f, 0.03f, 0f, 0f, 6f,
+                0.01f, 1.02f, 0.01f, 0f, 4f,
+                0f, 0.01f, 0.96f, 0f, 2f,
+                0f, 0f, 0f, 1f, 0f,
+            )
+            multiplyMatrices(softWarm, s)
+        }
         PhotoFilterPreset.VIVID -> {
             val sat = saturationMatrix(1.38f)
             val contrast = floatArrayOf(

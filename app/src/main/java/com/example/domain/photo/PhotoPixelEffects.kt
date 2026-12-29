@@ -1,5 +1,7 @@
 package com.example.domain.photo
 
+import com.example.domain.model.HslChannelAdjustment
+import com.example.domain.model.HslColorChannel
 import com.example.domain.model.PhotoEditState
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -78,8 +80,49 @@ object PhotoPixelEffects {
     }
 
     /**
-     * Applies Highlights/Shadows, Clarity, Sharpness, and an optional 4x5 [colorMatrix] directly
-     * to a flat ARGB [pixels] array. Used directly by unit tests and small preview buffers.
+     * Compact 8-channel shift arrays prepared once per image/frame to avoid Map lookups per pixel.
+     */
+    class HslShiftTables(
+        val hueShifts: FloatArray,
+        val satShifts: FloatArray,
+        val lumShifts: FloatArray,
+        val active: Boolean,
+    )
+
+    fun buildHslShiftTables(
+        adjustments: Map<HslColorChannel, HslChannelAdjustment>,
+    ): HslShiftTables {
+        val channels = HslColorChannel.entries
+        val hue = FloatArray(channels.size)
+        val sat = FloatArray(channels.size)
+        val lum = FloatArray(channels.size)
+        var anyActive = false
+        for (i in channels.indices) {
+            val adj = adjustments[channels[i]] ?: continue
+            if (!adj.isNeutral) {
+                hue[i] = adj.hue.coerceIn(-1f, 1f)
+                sat[i] = adj.saturation.coerceIn(-1f, 1f)
+                lum[i] = adj.luminance.coerceIn(-1f, 1f)
+                anyActive = true
+            }
+        }
+        return HslShiftTables(hue, sat, lum, anyActive)
+    }
+
+    /**
+     * Deterministic pseudo-random noise in [-1f, +1f] derived from pixel coordinates so film grain
+     * stays identical across preview drags and final exports with zero Random allocations.
+     */
+    fun deterministicGrainNoise(x: Int, y: Int): Float {
+        var n = x * 374761393 + y * 668265263
+        n = (n xor (n ushr 13)) * 1274126177
+        n = n xor (n ushr 16)
+        return ((n and 0x7FFF) / 16383.5f) - 1f
+    }
+
+    /**
+     * Applies Highlights/Shadows, Clarity, Sharpness, HSL Color Mixer, Film Grain/Texture,
+     * and an optional 4x5 [colorMatrix] directly to a flat ARGB [pixels] array.
      */
     fun applyEffectsToPixels(
         pixels: IntArray,
@@ -115,6 +158,7 @@ object PhotoPixelEffects {
         val toneLut = if (applyTone) buildToneDeltaLut(state.highlights, state.shadows) else null
         val sharpAmt = state.sharpness.coerceIn(0f, 1f) * 1.4f
         val clarityAmt = state.clarity.coerceIn(-1f, 1f) * 0.9f
+        val hslTables = if (state.hasHslAdjustments) buildHslShiftTables(state.hslAdjustments) else null
 
         applyStripRows(
             stripPixels = pixels,
@@ -127,6 +171,9 @@ object PhotoPixelEffects {
             toneLut = toneLut,
             sharpAmt = if (applySharp) sharpAmt else 0f,
             clarityAmt = if (applyClarity) clarityAmt else 0f,
+            hslTables = hslTables,
+            filmGrain = state.filmGrain.coerceIn(0f, 1f),
+            filmTexture = state.filmTexture.coerceIn(0f, 1f),
             colorMatrix = colorMatrix,
         )
     }
@@ -211,11 +258,23 @@ object PhotoPixelEffects {
         toneLut: FloatArray?,
         sharpAmt: Float,
         clarityAmt: Float,
+        hslTables: HslShiftTables? = null,
+        filmGrain: Float = 0f,
+        filmTexture: Float = 0f,
         colorMatrix: FloatArray?,
     ) {
         val useHalfBlur = blurLuma != null && maxOf(width, height) >= 256
         val bw = if (useHalfBlur) ((width + 1) / 2).coerceAtLeast(1) else width
         val bh = if (useHalfBlur) ((height + 1) / 2).coerceAtLeast(1) else height
+        val applyHsl = hslTables != null && hslTables.active
+        val applyGrain = filmGrain > 0.005f
+        val applyTexture = filmTexture > 0.005f
+        val channelCenters = if (applyHsl) {
+            FloatArray(HslColorChannel.entries.size) { HslColorChannel.entries[it].centerHueDeg }
+        } else {
+            null
+        }
+        val rgbScratch = if (applyHsl) FloatArray(3) else null
 
         for (localY in 0 until rowCount) {
             val y = startY + localY
@@ -288,9 +347,135 @@ object PhotoPixelEffects {
                     b = nb.coerceIn(0f, 255f)
                 }
 
+                // 5. 8-channel HSL Color Mixer (skips neutral grays cleanly with zero allocation)
+                if (applyHsl && hslTables != null && channelCenters != null && rgbScratch != null) {
+                    applyHslToRgb(r, g, b, hslTables, channelCenters, rgbScratch)
+                    r = rgbScratch[0]
+                    g = rgbScratch[1]
+                    b = rgbScratch[2]
+                }
+
+                // 6. Film Grain & subtle analog Film Texture (deterministic dual-octave luminance grain)
+                if (applyGrain || applyTexture) {
+                    val curLNorm = ((r * 0.299f + g * 0.587f + b * 0.114f) / 255f).coerceIn(0f, 1f)
+                    val grainMask = 0.35f + 0.65f * (4f * curLNorm * (1f - curLNorm))
+                    var grainDelta = 0f
+                    if (applyGrain) {
+                        val fine = deterministicGrainNoise(x, y)
+                        grainDelta += fine * filmGrain * 34f * grainMask
+                    }
+                    if (applyTexture) {
+                        val coarse = deterministicGrainNoise(x ushr 1, y ushr 1)
+                        val shadowLift = (1f - curLNorm) * (1f - curLNorm) * filmTexture * 12f
+                        grainDelta += coarse * filmTexture * 18f * grainMask + shadowLift
+                        // Subtle warm organic film undertone
+                        r = (r + grainDelta + filmTexture * 2.5f).coerceIn(0f, 255f)
+                        g = (g + grainDelta + filmTexture * 0.8f).coerceIn(0f, 255f)
+                        b = (b + grainDelta - filmTexture * 1.8f).coerceIn(0f, 255f)
+                    } else if (grainDelta != 0f) {
+                        r = (r + grainDelta).coerceIn(0f, 255f)
+                        g = (g + grainDelta).coerceIn(0f, 255f)
+                        b = (b + grainDelta).coerceIn(0f, 255f)
+                    }
+                }
+
                 stripPixels[stripIdx] =
                     (a shl 24) or (r.roundToInt().coerceIn(0, 255) shl 16) or (g.roundToInt().coerceIn(0, 255) shl 8) or b.roundToInt().coerceIn(0, 255)
             }
         }
+    }
+
+    private fun applyHslToRgb(
+        rIn: Float,
+        gIn: Float,
+        bIn: Float,
+        tables: HslShiftTables,
+        centers: FloatArray,
+        out: FloatArray,
+    ) {
+        val rn = rIn / 255f
+        val gn = gIn / 255f
+        val bn = bIn / 255f
+
+        val maxC = maxOf(rn, gn, bn)
+        val minC = minOf(rn, gn, bn)
+        val delta = maxC - minC
+
+        // Neutral gray pixels carry no meaningful hue; skip to keep grays clean and fast.
+        if (delta < 0.01f) {
+            out[0] = rIn
+            out[1] = gIn
+            out[2] = bIn
+            return
+        }
+
+        val l = (maxC + minC) * 0.5f
+        val s = if (l > 0.5f) {
+            delta / (2f - maxC - minC).coerceAtLeast(0.0001f)
+        } else {
+            delta / (maxC + minC).coerceAtLeast(0.0001f)
+        }
+
+        var h = when (maxC) {
+            rn -> ((gn - bn) / delta) % 6f
+            gn -> ((bn - rn) / delta) + 2f
+            else -> ((rn - gn) / delta) + 4f
+        } * 60f
+        if (h < 0f) h += 360f
+
+        var hueDelta = 0f
+        var satDelta = 0f
+        var lumDelta = 0f
+        var weightSum = 0f
+
+        for (i in centers.indices) {
+            val hShift = tables.hueShifts[i]
+            val sShift = tables.satShifts[i]
+            val lShift = tables.lumShifts[i]
+            if (hShift == 0f && sShift == 0f && lShift == 0f) continue
+
+            var dist = abs(h - centers[i])
+            if (dist > 180f) dist = 360f - dist
+            // Smooth 48-degree falloff radius creates seamless transitions across neighboring channels.
+            val w = (1f - dist / 48f).coerceIn(0f, 1f)
+            if (w > 0f) {
+                val smoothW = w * w * (3f - 2f * w)
+                hueDelta += hShift * smoothW
+                satDelta += sShift * smoothW
+                lumDelta += lShift * smoothW
+                weightSum += smoothW
+            }
+        }
+
+        if (weightSum <= 0.0001f) {
+            out[0] = rIn
+            out[1] = gIn
+            out[2] = bIn
+            return
+        }
+
+        val normFactor = if (weightSum > 1f) 1f / weightSum else 1f
+        val newH = ((h + hueDelta * normFactor * 40f) % 360f + 360f) % 360f
+        val newS = (s * (1f + satDelta * normFactor)).coerceIn(0f, 1f)
+        val midWeight = 4f * l * (1f - l)
+        val newL = (l + lumDelta * normFactor * 0.28f * midWeight).coerceIn(0f, 1f)
+
+        val c = (1f - abs(2f * newL - 1f)) * newS
+        val hPrime = newH / 60f
+        val xVal = c * (1f - abs(hPrime % 2f - 1f))
+        val m = newL - c * 0.5f
+
+        val (rr, gg, bb) = when {
+            hPrime < 1f -> Triple(c, xVal, 0f)
+            hPrime < 2f -> Triple(xVal, c, 0f)
+            hPrime < 3f -> Triple(0f, c, xVal)
+            hPrime < 4f -> Triple(0f, xVal, c)
+            hPrime < 5f -> Triple(xVal, 0f, c)
+            else -> Triple(c, 0f, xVal)
+        }
+
+        out[0] = ((rr + m) * 255f).coerceIn(0f, 255f)
+        out[1] = ((gg + m) * 255f).coerceIn(0f, 255f)
+        out[2] = ((bb + m) * 255f).coerceIn(0f, 255f)
     }
 }

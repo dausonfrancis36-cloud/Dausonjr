@@ -19,6 +19,8 @@ import com.example.domain.capabilities.FeatureAccessState
 import com.example.domain.capabilities.FeatureGate
 import com.example.domain.model.CropAspectPreset
 import com.example.domain.model.DeviceCapabilities
+import com.example.domain.model.HslChannelAdjustment
+import com.example.domain.model.HslColorChannel
 import com.example.domain.model.MediaAsset
 import com.example.domain.model.MediaType
 import com.example.domain.model.NormalizedCropRect
@@ -56,6 +58,7 @@ data class PhotoEditorUiState(
     val libraryPhotos: List<MediaAsset> = emptyList(),
     val editState: PhotoEditState = PhotoEditState(),
     val activeTab: PhotoToolTab = PhotoToolTab.ADJUST,
+    val selectedHslChannel: HslColorChannel = HslColorChannel.RED,
     val previewBitmap: ImageBitmap? = null,
     val previewWidth: Int = 0,
     val previewHeight: Int = 0,
@@ -111,6 +114,9 @@ class PhotoEditorViewModel(
         val shadows: Float,
         val sharpness: Float,
         val clarity: Float,
+        val filmGrain: Float,
+        val filmTexture: Float,
+        val hslAdjustments: Map<HslColorChannel, HslChannelAdjustment>,
     )
 
     private var basePreviewBitmap: Bitmap? = null
@@ -738,6 +744,111 @@ class PhotoEditorViewModel(
         )
     }
 
+    // --- Grain & Film Effect ---
+
+    fun updateFilmGrainLive(value: Float) {
+        updateDraftState(_uiState.value.editState.copy(filmGrain = value.coerceIn(0f, 1f)))
+    }
+
+    fun resetFilmGrain() {
+        val current = _uiState.value.editState
+        if (current.filmGrain <= 0.0001f) return
+        commitNewState(current.copy(filmGrain = 0f))
+    }
+
+    fun updateFilmTextureLive(value: Float) {
+        updateDraftState(_uiState.value.editState.copy(filmTexture = value.coerceIn(0f, 1f)))
+    }
+
+    fun resetFilmTexture() {
+        val current = _uiState.value.editState
+        if (current.filmTexture <= 0.0001f) return
+        commitNewState(current.copy(filmTexture = 0f))
+    }
+
+    fun resetGrainAndFilm() {
+        val current = _uiState.value.editState
+        if (!current.hasFilmEffects) return
+        commitNewState(current.copy(filmGrain = 0f, filmTexture = 0f))
+    }
+
+    // --- HSL Color Mixer ---
+
+    fun selectHslChannel(channel: HslColorChannel) {
+        if (_uiState.value.selectedHslChannel == channel) return
+        _uiState.update { it.copy(selectedHslChannel = channel) }
+    }
+
+    fun updateHslHueLive(channel: HslColorChannel, value: Float) {
+        val current = _uiState.value.editState
+        val existing = current.hslAdjustments[channel] ?: HslChannelAdjustment()
+        val updated = existing.copy(hue = value.coerceIn(-1f, 1f))
+        updateDraftState(current.copy(hslAdjustments = buildUpdatedHslMap(current.hslAdjustments, channel, updated)))
+    }
+
+    fun updateHslSaturationLive(channel: HslColorChannel, value: Float) {
+        val current = _uiState.value.editState
+        val existing = current.hslAdjustments[channel] ?: HslChannelAdjustment()
+        val updated = existing.copy(saturation = value.coerceIn(-1f, 1f))
+        updateDraftState(current.copy(hslAdjustments = buildUpdatedHslMap(current.hslAdjustments, channel, updated)))
+    }
+
+    fun updateHslLuminanceLive(channel: HslColorChannel, value: Float) {
+        val current = _uiState.value.editState
+        val existing = current.hslAdjustments[channel] ?: HslChannelAdjustment()
+        val updated = existing.copy(luminance = value.coerceIn(-1f, 1f))
+        updateDraftState(current.copy(hslAdjustments = buildUpdatedHslMap(current.hslAdjustments, channel, updated)))
+    }
+
+    fun resetHslHue(channel: HslColorChannel) {
+        val current = _uiState.value.editState
+        val existing = current.hslAdjustments[channel] ?: return
+        if (abs(existing.hue) <= 0.0001f) return
+        val updated = existing.copy(hue = 0f)
+        commitNewState(current.copy(hslAdjustments = buildUpdatedHslMap(current.hslAdjustments, channel, updated)))
+    }
+
+    fun resetHslSaturation(channel: HslColorChannel) {
+        val current = _uiState.value.editState
+        val existing = current.hslAdjustments[channel] ?: return
+        if (abs(existing.saturation) <= 0.0001f) return
+        val updated = existing.copy(saturation = 0f)
+        commitNewState(current.copy(hslAdjustments = buildUpdatedHslMap(current.hslAdjustments, channel, updated)))
+    }
+
+    fun resetHslLuminance(channel: HslColorChannel) {
+        val current = _uiState.value.editState
+        val existing = current.hslAdjustments[channel] ?: return
+        if (abs(existing.luminance) <= 0.0001f) return
+        val updated = existing.copy(luminance = 0f)
+        commitNewState(current.copy(hslAdjustments = buildUpdatedHslMap(current.hslAdjustments, channel, updated)))
+    }
+
+    fun resetHslChannel(channel: HslColorChannel) {
+        val current = _uiState.value.editState
+        val existing = current.hslAdjustments[channel] ?: return
+        if (existing.isNeutral) return
+        commitNewState(current.copy(hslAdjustments = current.hslAdjustments - channel))
+    }
+
+    fun resetAllHsl() {
+        val current = _uiState.value.editState
+        if (!current.hasHslAdjustments) return
+        commitNewState(current.copy(hslAdjustments = emptyMap()))
+    }
+
+    private fun buildUpdatedHslMap(
+        existing: Map<HslColorChannel, HslChannelAdjustment>,
+        channel: HslColorChannel,
+        adjustment: HslChannelAdjustment,
+    ): Map<HslColorChannel, HslChannelAdjustment> {
+        return if (adjustment.isNeutral) {
+            existing - channel
+        } else {
+            existing + (channel to adjustment)
+        }
+    }
+
     // --- Filters ---
 
     fun selectFilter(preset: PhotoFilterPreset) {
@@ -748,6 +859,12 @@ class PhotoEditorViewModel(
                 filterStrength = if (preset == PhotoFilterPreset.NONE) 1f else current.filterStrength.coerceIn(0.1f, 1f),
             )
         )
+    }
+
+    fun resetFilter() {
+        val current = _uiState.value.editState
+        if (current.filter == PhotoFilterPreset.NONE && abs(current.filterStrength - 1f) <= 0.0001f) return
+        commitNewState(current.copy(filter = PhotoFilterPreset.NONE, filterStrength = 1f))
     }
 
     fun updateFilterStrengthLive(strength: Float) {
@@ -1078,6 +1195,9 @@ class PhotoEditorViewModel(
                 shadows = stateToRender.shadows,
                 sharpness = stateToRender.sharpness,
                 clarity = stateToRender.clarity,
+                filmGrain = stateToRender.filmGrain,
+                filmTexture = stateToRender.filmTexture,
+                hslAdjustments = stateToRender.hslAdjustments,
             )
         } else {
             null

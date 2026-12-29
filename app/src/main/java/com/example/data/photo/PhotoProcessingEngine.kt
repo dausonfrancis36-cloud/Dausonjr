@@ -636,7 +636,9 @@ class PhotoProcessingEngine(
         val applyTone = state.hasToneRecoveryAdjustments
         val applySharp = state.sharpness > 0.005f
         val applyClarity = kotlin.math.abs(state.clarity) > 0.005f
-        if (!applyTone && !applySharp && !applyClarity && colorMatrix == null) return
+        val applyFilm = state.hasFilmEffects
+        val applyHsl = state.hasHslAdjustments
+        if (!applyTone && !applySharp && !applyClarity && !applyFilm && !applyHsl && colorMatrix == null) return
 
         val stripHeight = 64.coerceAtMost(height)
         val stripPixels = IntArray(width * stripHeight)
@@ -677,6 +679,9 @@ class PhotoProcessingEngine(
         }
         val sharpAmt = if (applySharp) state.sharpness.coerceIn(0f, 1f) * 1.4f else 0f
         val clarityAmt = if (applyClarity) state.clarity.coerceIn(-1f, 1f) * 0.9f else 0f
+        val hslTables = if (applyHsl) PhotoPixelEffects.buildHslShiftTables(state.hslAdjustments) else null
+        val grain = state.filmGrain.coerceIn(0f, 1f)
+        val texture = state.filmTexture.coerceIn(0f, 1f)
 
         var y = 0
         while (y < height) {
@@ -693,6 +698,9 @@ class PhotoProcessingEngine(
                 toneLut = toneLut,
                 sharpAmt = sharpAmt,
                 clarityAmt = clarityAmt,
+                hslTables = hslTables,
+                filmGrain = grain,
+                filmTexture = texture,
                 colorMatrix = colorMatrix,
             )
             targetBitmap.setPixels(stripPixels, 0, width, 0, y, width, rows)

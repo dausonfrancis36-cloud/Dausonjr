@@ -61,6 +61,15 @@
     <string name="photo_reset_vignette_intensity">Reset vignette intensity</string>
     <string name="photo_reset_vignette_size">Reset vignette size</string>
     <string name="photo_reset_vignette_softness">Reset vignette softness</string>
+    <string name="photo_reset_film_grain">Reset film grain</string>
+    <string name="photo_reset_film_texture">Reset film texture</string>
+    <string name="photo_reset_grain_film">Reset grain and film effects</string>
+    <string name="photo_reset_hsl_hue">Reset hue</string>
+    <string name="photo_reset_hsl_saturation">Reset saturation</string>
+    <string name="photo_reset_hsl_luminance">Reset luminance</string>
+    <string name="photo_reset_hsl_channel">Reset channel</string>
+    <string name="photo_reset_hsl_all">Reset all HSL adjustments</string>
+    <string name="photo_filter_original">Return to original appearance</string>
     <string name="photo_flip_horizontal">Flip horizontal</string>
     <string name="photo_flip_vertical">Flip vertical</string>
     <string name="photo_save">Save project</string>

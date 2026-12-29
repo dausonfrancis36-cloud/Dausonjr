@@ -22,12 +22,46 @@ enum class PhotoFilterPreset(
     val label: String,
 ) {
     NONE("Original"),
+    NATURAL("Natural"),
+    WARM("Warm"),
+    COOL("Cool"),
+    VINTAGE("Vintage"),
+    BLACK_AND_WHITE("B&W"),
+    CINEMATIC("Cinematic"),
+    PORTRAIT("Portrait"),
     VIVID("Vivid"),
     WARM_FILM("Warm Film"),
     COOL_MIST("Cool Mist"),
     MONO("Mono"),
     SEPIA("Sepia"),
     CRISP_CONTRAST("Crisp"),
+}
+
+@Serializable
+enum class HslColorChannel(
+    val label: String,
+    val centerHueDeg: Float,
+) {
+    RED("Red", 0f),
+    ORANGE("Orange", 30f),
+    YELLOW("Yellow", 60f),
+    GREEN("Green", 120f),
+    AQUA("Aqua", 180f),
+    BLUE("Blue", 240f),
+    PURPLE("Purple", 275f),
+    MAGENTA("Magenta", 315f),
+}
+
+@Serializable
+data class HslChannelAdjustment(
+    val hue: Float = 0f,
+    val saturation: Float = 0f,
+    val luminance: Float = 0f,
+) {
+    val isNeutral: Boolean
+        get() = kotlin.math.abs(hue) <= 0.005f &&
+            kotlin.math.abs(saturation) <= 0.005f &&
+            kotlin.math.abs(luminance) <= 0.005f
 }
 
 @Serializable
@@ -88,6 +122,9 @@ data class PhotoEditState(
     val vignetteIntensity: Float = 0f,
     val vignetteSize: Float = 0.5f,
     val vignetteSoftness: Float = 0.6f,
+    val filmGrain: Float = 0f,
+    val filmTexture: Float = 0f,
+    val hslAdjustments: Map<HslColorChannel, HslChannelAdjustment> = emptyMap(),
     val filter: PhotoFilterPreset = PhotoFilterPreset.NONE,
     val filterStrength: Float = 1f,
 ) {
@@ -114,8 +151,14 @@ data class PhotoEditState(
         get() = kotlin.math.abs(sharpness) > 0.005f ||
             kotlin.math.abs(clarity) > 0.005f
 
+    val hasFilmEffects: Boolean
+        get() = filmGrain > 0.005f || filmTexture > 0.005f
+
+    val hasHslAdjustments: Boolean
+        get() = hslAdjustments.values.any { !it.isNeutral }
+
     val hasPixelEffects: Boolean
-        get() = hasToneRecoveryAdjustments || hasDetailAdjustments
+        get() = hasToneRecoveryAdjustments || hasDetailAdjustments || hasFilmEffects || hasHslAdjustments
 
     val hasActiveVignette: Boolean
         get() = kotlin.math.abs(vignetteIntensity) > 0.005f

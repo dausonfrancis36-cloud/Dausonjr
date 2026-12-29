@@ -84,6 +84,8 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.domain.model.CropAspectPreset
+import com.example.domain.model.HslChannelAdjustment
+import com.example.domain.model.HslColorChannel
 import com.example.domain.model.MediaAsset
 import com.example.domain.model.NormalizedCropRect
 import com.example.domain.model.PhotoEditState
@@ -766,6 +768,21 @@ internal fun ColorAdjustmentsPanel(
     onVignetteSoftnessLive: (Float) -> Unit = {},
     onResetVignetteSoftness: () -> Unit = {},
     onResetVignette: () -> Unit = {},
+    onFilmGrainLive: (Float) -> Unit = {},
+    onResetFilmGrain: () -> Unit = {},
+    onFilmTextureLive: (Float) -> Unit = {},
+    onResetFilmTexture: () -> Unit = {},
+    onResetGrainAndFilm: () -> Unit = {},
+    selectedHslChannel: HslColorChannel = HslColorChannel.RED,
+    onSelectHslChannel: (HslColorChannel) -> Unit = {},
+    onHslHueLive: (HslColorChannel, Float) -> Unit = { _, _ -> },
+    onHslSaturationLive: (HslColorChannel, Float) -> Unit = { _, _ -> },
+    onHslLuminanceLive: (HslColorChannel, Float) -> Unit = { _, _ -> },
+    onResetHslHue: (HslColorChannel) -> Unit = {},
+    onResetHslSaturation: (HslColorChannel) -> Unit = {},
+    onResetHslLuminance: (HslColorChannel) -> Unit = {},
+    onResetHslChannel: (HslColorChannel) -> Unit = {},
+    onResetAllHsl: () -> Unit = {},
     onCommitDraft: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -993,6 +1010,147 @@ internal fun ColorAdjustmentsPanel(
             resetContentDescription = stringResource(R.string.photo_reset_vignette_softness),
             resetTestTag = "photo_reset_vignette_softness_button",
         )
+
+        // --- Grain & Film Effect ---
+        AdjustmentSectionHeader(
+            title = "Grain & Film",
+            resetEnabled = editState.hasFilmEffects,
+            resetContentDescription = stringResource(R.string.photo_reset_grain_film),
+            resetTestTag = "photo_reset_grain_film_button",
+            onReset = onResetGrainAndFilm,
+        )
+        AdjustmentSliderRow(
+            label = "Film Grain",
+            valueText = "${(editState.filmGrain * 100f).roundToInt()}%",
+            value = editState.filmGrain,
+            valueRange = 0f..1f,
+            onValueChange = onFilmGrainLive,
+            onValueChangeFinished = onCommitDraft,
+            testTag = "photo_slider_film_grain",
+            onReset = onResetFilmGrain,
+            isModified = editState.filmGrain > 0.005f,
+            resetContentDescription = stringResource(R.string.photo_reset_film_grain),
+            resetTestTag = "photo_reset_film_grain_button",
+        )
+        AdjustmentSliderRow(
+            label = "Film Texture",
+            valueText = "${(editState.filmTexture * 100f).roundToInt()}%",
+            value = editState.filmTexture,
+            valueRange = 0f..1f,
+            onValueChange = onFilmTextureLive,
+            onValueChangeFinished = onCommitDraft,
+            testTag = "photo_slider_film_texture",
+            onReset = onResetFilmTexture,
+            isModified = editState.filmTexture > 0.005f,
+            resetContentDescription = stringResource(R.string.photo_reset_film_texture),
+            resetTestTag = "photo_reset_film_texture_button",
+        )
+
+        // --- HSL Color Mixer ---
+        val channelAdj = editState.hslAdjustments[selectedHslChannel] ?: HslChannelAdjustment()
+        AdjustmentSectionHeader(
+            title = "HSL Color Mixer",
+            resetEnabled = editState.hasHslAdjustments,
+            resetContentDescription = stringResource(R.string.photo_reset_hsl_all),
+            resetTestTag = "photo_reset_hsl_all_button",
+            resetLabel = "Reset All",
+            onReset = onResetAllHsl,
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(HslColorChannel.entries, key = { it.name }) { channel ->
+                val selected = channel == selectedHslChannel
+                val hasChange = editState.hslAdjustments[channel]?.isNeutral == false
+                val swatch = when (channel) {
+                    HslColorChannel.RED -> Color(0xFFEF4444)
+                    HslColorChannel.ORANGE -> Color(0xFFF97316)
+                    HslColorChannel.YELLOW -> Color(0xFFEAB308)
+                    HslColorChannel.GREEN -> Color(0xFF22C55E)
+                    HslColorChannel.AQUA -> Color(0xFF06B6D4)
+                    HslColorChannel.BLUE -> Color(0xFF3B82F6)
+                    HslColorChannel.PURPLE -> Color(0xFF8B5CF6)
+                    HslColorChannel.MAGENTA -> Color(0xFFEC4899)
+                }
+                FilterChip(
+                    selected = selected,
+                    onClick = { onSelectHslChannel(channel) },
+                    leadingIcon = {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(MaterialTheme.shapes.extraLarge)
+                                .background(swatch),
+                        )
+                    },
+                    label = {
+                        Text(if (hasChange) "${channel.label}•" else channel.label)
+                    },
+                    modifier = Modifier.testTag("photo_hsl_channel_${channel.name.lowercase()}"),
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "${selectedHslChannel.label} Channel",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(
+                onClick = { onResetHslChannel(selectedHslChannel) },
+                enabled = !channelAdj.isNeutral,
+                modifier = Modifier.testTag("photo_reset_hsl_channel_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.RestartAlt,
+                    contentDescription = stringResource(R.string.photo_reset_hsl_channel),
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.size(4.dp))
+                Text("Reset ${selectedHslChannel.label}")
+            }
+        }
+        AdjustmentSliderRow(
+            label = "Hue",
+            valueText = "${(channelAdj.hue * 100f).roundToInt()}",
+            value = channelAdj.hue,
+            valueRange = -1f..1f,
+            onValueChange = { onHslHueLive(selectedHslChannel, it) },
+            onValueChangeFinished = onCommitDraft,
+            testTag = "photo_slider_hsl_hue",
+            onReset = { onResetHslHue(selectedHslChannel) },
+            isModified = abs(channelAdj.hue) > 0.005f,
+            resetContentDescription = stringResource(R.string.photo_reset_hsl_hue),
+            resetTestTag = "photo_reset_hsl_hue_button",
+        )
+        AdjustmentSliderRow(
+            label = "Saturation",
+            valueText = "${(channelAdj.saturation * 100f).roundToInt()}",
+            value = channelAdj.saturation,
+            valueRange = -1f..1f,
+            onValueChange = { onHslSaturationLive(selectedHslChannel, it) },
+            onValueChangeFinished = onCommitDraft,
+            testTag = "photo_slider_hsl_saturation",
+            onReset = { onResetHslSaturation(selectedHslChannel) },
+            isModified = abs(channelAdj.saturation) > 0.005f,
+            resetContentDescription = stringResource(R.string.photo_reset_hsl_saturation),
+            resetTestTag = "photo_reset_hsl_saturation_button",
+        )
+        AdjustmentSliderRow(
+            label = "Luminance",
+            valueText = "${(channelAdj.luminance * 100f).roundToInt()}",
+            value = channelAdj.luminance,
+            valueRange = -1f..1f,
+            onValueChange = { onHslLuminanceLive(selectedHslChannel, it) },
+            onValueChangeFinished = onCommitDraft,
+            testTag = "photo_slider_hsl_luminance",
+            onReset = { onResetHslLuminance(selectedHslChannel) },
+            isModified = abs(channelAdj.luminance) > 0.005f,
+            resetContentDescription = stringResource(R.string.photo_reset_hsl_luminance),
+            resetTestTag = "photo_reset_hsl_luminance_button",
+        )
     }
 }
 
@@ -1002,6 +1160,7 @@ private fun AdjustmentSectionHeader(
     resetEnabled: Boolean,
     resetContentDescription: String,
     resetTestTag: String,
+    resetLabel: String = "Reset",
     onReset: () -> Unit,
 ) {
     Row(
@@ -1027,7 +1186,7 @@ private fun AdjustmentSectionHeader(
                 modifier = Modifier.size(16.dp),
             )
             Spacer(Modifier.size(4.dp))
-            Text("Reset")
+            Text(resetLabel)
         }
     }
 }
@@ -1036,16 +1195,48 @@ private fun AdjustmentSectionHeader(
 internal fun FiltersPanel(
     editState: PhotoEditState,
     onSelectFilter: (PhotoFilterPreset) -> Unit,
+    onResetFilter: () -> Unit = { onSelectFilter(PhotoFilterPreset.NONE) },
     onStrengthLive: (Float) -> Unit,
     onCommitDraft: () -> Unit,
 ) {
     val studioColors = LocalStudioColors.current
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Offline Filters & Presets",
+                style = MaterialTheme.typography.labelLarge,
+            )
+            if (editState.filter != PhotoFilterPreset.NONE) {
+                TextButton(
+                    onClick = onResetFilter,
+                    modifier = Modifier.testTag("photo_filter_reset_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.RestartAlt,
+                        contentDescription = stringResource(R.string.photo_filter_original),
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.size(4.dp))
+                    Text("Original")
+                }
+            }
+        }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(PhotoFilterPreset.entries, key = { it.name }) { preset ->
                 val selected = editState.filter == preset
                 val swatchColor = when (preset) {
                     PhotoFilterPreset.NONE -> MaterialTheme.colorScheme.onSurfaceVariant
+                    PhotoFilterPreset.NATURAL -> Color(0xFF34D399)
+                    PhotoFilterPreset.WARM -> Color(0xFFF59E0B)
+                    PhotoFilterPreset.COOL -> Color(0xFF38BDF8)
+                    PhotoFilterPreset.VINTAGE -> Color(0xFFB45309)
+                    PhotoFilterPreset.BLACK_AND_WHITE -> Color(0xFF64748B)
+                    PhotoFilterPreset.CINEMATIC -> Color(0xFF0E7490)
+                    PhotoFilterPreset.PORTRAIT -> Color(0xFFFDA4AF)
                     PhotoFilterPreset.VIVID -> studioColors.photoAccent
                     PhotoFilterPreset.WARM_FILM -> studioColors.audioAccent
                     PhotoFilterPreset.COOL_MIST -> studioColors.videoAccent

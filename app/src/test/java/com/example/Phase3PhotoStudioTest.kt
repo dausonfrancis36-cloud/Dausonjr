@@ -384,6 +384,105 @@ class Phase3PhotoStudioTest {
         assertEquals(0f, legacyState.vignetteIntensity, 0.001f)
         assertEquals(0.5f, legacyState.vignetteSize, 0.001f)
         assertEquals(0.6f, legacyState.vignetteSoftness, 0.001f)
+        assertEquals(0f, legacyState.filmGrain, 0.001f)
+        assertEquals(0f, legacyState.filmTexture, 0.001f)
+        assertTrue(legacyState.hslAdjustments.isEmpty())
+    }
+
+    @Test
+    fun `film grain and texture apply deterministic pixel texture and round trip cleanly`() {
+        val w = 16
+        val h = 16
+        val neutralGray = (0xFF shl 24) or (128 shl 16) or (128 shl 8) or 128
+        val original = IntArray(w * h) { neutralGray }
+
+        val grainA = original.copyOf()
+        val grainB = original.copyOf()
+        val grainState = PhotoEditState(filmGrain = 0.7f, filmTexture = 0.4f)
+        assertTrue(grainState.hasFilmEffects)
+        assertTrue(grainState.hasPixelEffects)
+
+        com.example.domain.photo.PhotoPixelEffects.applyEffectsToPixels(grainA, w, h, grainState)
+        com.example.domain.photo.PhotoPixelEffects.applyEffectsToPixels(grainB, w, h, grainState)
+
+        // Deterministic output must match identically between preview & export
+        assertTrue(grainA.contentEquals(grainB))
+        // Pixels must actually vary rather than remaining flat gray
+        assertFalse(original.contentEquals(grainA))
+        assertTrue(grainA.toSet().size > 10)
+    }
+
+    @Test
+    fun `hsl color mixer adjusts target channel selectively while preserving neutral grays`() {
+        val channels = com.example.domain.model.HslColorChannel.entries
+        assertEquals(8, channels.size)
+
+        val pureRed = (0xFF shl 24) or (220 shl 16) or (40 shl 8) or 40
+        val pureBlue = (0xFF shl 24) or (40 shl 16) or (80 shl 8) or 220
+        val neutralGray = (0xFF shl 24) or (128 shl 16) or (128 shl 8) or 128
+        val pixels = intArrayOf(pureRed, pureBlue, neutralGray)
+
+        val state = PhotoEditState(
+            hslAdjustments = mapOf(
+                com.example.domain.model.HslColorChannel.RED to com.example.domain.model.HslChannelAdjustment(
+                    saturation = -1f, // fully desaturate red only
+                ),
+            ),
+        )
+        assertTrue(state.hasHslAdjustments)
+        assertTrue(state.hasPixelEffects)
+
+        com.example.domain.photo.PhotoPixelEffects.applyEffectsToPixels(pixels, 3, 1, state)
+
+        val redOutR = (pixels[0] ushr 16) and 0xFF
+        val redOutG = (pixels[0] ushr 8) and 0xFF
+        val redOutB = pixels[0] and 0xFF
+        // Red pixel should now be nearly desaturated gray (R ≈ G ≈ B)
+        assertTrue("Red should be desaturated ($redOutR, $redOutG, $redOutB)", kotlin.math.abs(redOutR - redOutG) <= 2)
+
+        // Blue pixel and neutral gray must stay unchanged
+        assertEquals(pureBlue, pixels[1])
+        assertEquals(neutralGray, pixels[2])
+
+        // JSON serialization round-trips HSL map cleanly
+        val decoded = json.decodeFromString<PhotoEditState>(json.encodeToString(state))
+        assertEquals(state, decoded)
+    }
+
+    @Test
+    fun `offline filter presets apply distinct matrices and blend accurately to original`() {
+        val requiredPresets = listOf(
+            PhotoFilterPreset.NATURAL,
+            PhotoFilterPreset.WARM,
+            PhotoFilterPreset.COOL,
+            PhotoFilterPreset.VINTAGE,
+            PhotoFilterPreset.BLACK_AND_WHITE,
+            PhotoFilterPreset.CINEMATIC,
+            PhotoFilterPreset.PORTRAIT,
+        )
+        val identity = PhotoColorMath.identityMatrix()
+        requiredPresets.forEach { preset ->
+            val matrix = PhotoColorMath.presetMatrix(preset)
+            assertEquals(20, matrix.size)
+            assertFalse("Preset $preset must visibly differ from identity", matrix.contentEquals(identity))
+
+            // 0% intensity returns exact identity (original appearance)
+            val zeroBlend = PhotoColorMath.buildColorMatrix(PhotoEditState(filter = preset, filterStrength = 0f))
+            assertEquals(1f, zeroBlend[0], 0.001f)
+            assertEquals(0f, zeroBlend[4], 0.001f)
+        }
+
+        // B&W must equalize RGB luminance rows
+        val bw = PhotoColorMath.presetMatrix(PhotoFilterPreset.BLACK_AND_WHITE)
+        assertEquals(bw[0], bw[5], 0.001f)
+        assertEquals(bw[1], bw[6], 0.001f)
+        assertEquals(bw[2], bw[12], 0.001f)
+
+        // Warm increases red gain relative to blue; Cool increases blue gain relative to red
+        val warm = PhotoColorMath.presetMatrix(PhotoFilterPreset.WARM)
+        val cool = PhotoColorMath.presetMatrix(PhotoFilterPreset.COOL)
+        assertTrue(warm[0] > warm[12])
+        assertTrue(cool[12] > cool[0])
     }
 
     @Test

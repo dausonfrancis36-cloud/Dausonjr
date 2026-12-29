@@ -552,6 +552,21 @@ private fun PhotoInspectorContainer(
                             onVignetteSoftnessLive = viewModel::updateVignetteSoftnessLive,
                             onResetVignetteSoftness = viewModel::resetVignetteSoftness,
                             onResetVignette = viewModel::resetVignette,
+                            onFilmGrainLive = viewModel::updateFilmGrainLive,
+                            onResetFilmGrain = viewModel::resetFilmGrain,
+                            onFilmTextureLive = viewModel::updateFilmTextureLive,
+                            onResetFilmTexture = viewModel::resetFilmTexture,
+                            onResetGrainAndFilm = viewModel::resetGrainAndFilm,
+                            selectedHslChannel = state.selectedHslChannel,
+                            onSelectHslChannel = viewModel::selectHslChannel,
+                            onHslHueLive = viewModel::updateHslHueLive,
+                            onHslSaturationLive = viewModel::updateHslSaturationLive,
+                            onHslLuminanceLive = viewModel::updateHslLuminanceLive,
+                            onResetHslHue = viewModel::resetHslHue,
+                            onResetHslSaturation = viewModel::resetHslSaturation,
+                            onResetHslLuminance = viewModel::resetHslLuminance,
+                            onResetHslChannel = viewModel::resetHslChannel,
+                            onResetAllHsl = viewModel::resetAllHsl,
                             onCommitDraft = viewModel::commitCurrentDraft,
                         )
                     }
@@ -560,6 +575,7 @@ private fun PhotoInspectorContainer(
                         FiltersPanel(
                             editState = state.editState,
                             onSelectFilter = viewModel::selectFilter,
+                            onResetFilter = viewModel::resetFilter,
                             onStrengthLive = viewModel::updateFilterStrengthLive,
                             onCommitDraft = viewModel::commitCurrentDraft,
                         )
