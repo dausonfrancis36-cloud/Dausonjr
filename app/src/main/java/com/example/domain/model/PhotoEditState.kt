@@ -132,6 +132,8 @@ data class PhotoEditState(
     val graphicOverlays: List<PhotoGraphicOverlay> = emptyList(),
     val drawingStrokes: List<PhotoBrushStroke> = emptyList(),
     val watermark: PhotoWatermarkState = PhotoWatermarkState(),
+    val redEyeCorrections: List<RedEyeCorrection> = emptyList(),
+    val blur: PhotoBlurState = PhotoBlurState(),
 ) {
     val hasColorMatrixAdjustments: Boolean
         get() = kotlin.math.abs(brightness) > 0.001f ||
@@ -162,8 +164,19 @@ data class PhotoEditState(
     val hasHslAdjustments: Boolean
         get() = hslAdjustments.values.any { !it.isNeutral }
 
+    val hasRedEye: Boolean
+        get() = redEyeCorrections.isNotEmpty()
+
+    val hasBlur: Boolean
+        get() = blur.isActive
+
     val hasPixelEffects: Boolean
-        get() = hasToneRecoveryAdjustments || hasDetailAdjustments || hasFilmEffects || hasHslAdjustments
+        get() = hasToneRecoveryAdjustments ||
+            hasDetailAdjustments ||
+            hasFilmEffects ||
+            hasHslAdjustments ||
+            hasRedEye ||
+            hasBlur
 
     val hasActiveVignette: Boolean
         get() = kotlin.math.abs(vignetteIntensity) > 0.005f

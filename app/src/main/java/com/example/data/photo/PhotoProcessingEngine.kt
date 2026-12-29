@@ -9,7 +9,11 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
+import android.graphics.RectF
 import android.graphics.Shader
 import android.media.ExifInterface
 import android.net.Uri
@@ -17,11 +21,15 @@ import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.provider.MediaStore
+import com.example.domain.model.PhotoBlurMode
+import com.example.domain.model.PhotoBlurState
 import com.example.domain.model.PhotoEditState
 import com.example.domain.model.PhotoExportFormat
 import com.example.domain.model.PhotoWatermarkType
+import com.example.domain.model.RedEyeCorrection
 import com.example.domain.photo.PhotoColorMath
 import com.example.domain.photo.PhotoPixelEffects
+import com.example.domain.photo.PhotoRetouchEffects
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -605,12 +613,18 @@ class PhotoProcessingEngine(
         canvas.drawBitmap(sourceBitmap, matrix, paint)
 
         if (needsPixelEffects) {
+            if (state.hasRedEye) {
+                applyRedEyeToBitmap(output, state.redEyeCorrections)
+            }
             applyPixelEffectsWithStrips(
                 sourceBitmap = output,
                 targetBitmap = output,
                 state = state,
                 colorMatrix = if (hasColorMatrix) PhotoColorMath.buildColorMatrix(state) else null,
             )
+            if (state.hasBlur) {
+                applyBlurToBitmap(output, state.blur)
+            }
         }
 
         if (applyColorFilter && state.hasActiveVignette) {
@@ -630,20 +644,157 @@ class PhotoProcessingEngine(
     }
 
     /**
-     * Renders Highlights/Shadows, Clarity, and Sharpness from [sourceBitmap] into [targetBitmap]
-     * using horizontal strip buffers so preview scrubbing avoids full-frame pixel duplication.
+     * Renders Red-Eye Removal, Highlights/Shadows, Clarity, Sharpness, HSL, Grain, and Blur
+     * from [sourceBitmap] into [targetBitmap] using minimal temporary buffers.
      */
     suspend fun renderPixelEffectsInto(
         sourceBitmap: Bitmap,
         targetBitmap: Bitmap,
         state: PhotoEditState,
     ) = withContext(Dispatchers.Default) {
+        if (sourceBitmap !== targetBitmap) {
+            Canvas(targetBitmap).drawBitmap(sourceBitmap, 0f, 0f, null)
+        }
+        if (state.hasRedEye) {
+            applyRedEyeToBitmap(targetBitmap, state.redEyeCorrections)
+        }
         applyPixelEffectsWithStrips(
-            sourceBitmap = sourceBitmap,
+            sourceBitmap = targetBitmap,
             targetBitmap = targetBitmap,
             state = state,
             colorMatrix = null,
         )
+        if (state.hasBlur) {
+            applyBlurToBitmap(targetBitmap, state.blur)
+        }
+    }
+
+    private fun applyRedEyeToBitmap(
+        bitmap: Bitmap,
+        corrections: List<RedEyeCorrection>,
+    ) {
+        if (corrections.isEmpty() || bitmap.isRecycled) return
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return
+        for (corr in corrections) {
+            val box = PhotoRetouchEffects.computeRedEyeBoundingBox(w, h, corr) ?: continue
+            val left = box[0]
+            val top = box[1]
+            val boxW = box[2]
+            val boxH = box[3]
+            if (boxW <= 0 || boxH <= 0) continue
+            val localPixels = IntArray(boxW * boxH)
+            bitmap.getPixels(localPixels, 0, boxW, left, top, boxW, boxH)
+            val localCorr = corr.copy(
+                x = ((corr.x.coerceIn(0f, 1f) * (w - 1).coerceAtLeast(1)) - left) / (boxW - 1).coerceAtLeast(1).toFloat(),
+                y = ((corr.y.coerceIn(0f, 1f) * (h - 1).coerceAtLeast(1)) - top) / (boxH - 1).coerceAtLeast(1).toFloat(),
+                radiusFraction = (corr.radiusFraction * kotlin.math.min(w, h).toFloat()) / kotlin.math.min(boxW, boxH).coerceAtLeast(1).toFloat(),
+            )
+            PhotoRetouchEffects.applyRedEyeToPixels(localPixels, boxW, boxH, listOf(localCorr))
+            bitmap.setPixels(localPixels, 0, boxW, left, top, boxW, boxH)
+        }
+    }
+
+    private fun applyBlurToBitmap(
+        targetBitmap: Bitmap,
+        blur: PhotoBlurState,
+    ) {
+        if (!blur.isActive || targetBitmap.isRecycled) return
+        val width = targetBitmap.width
+        val height = targetBitmap.height
+        if (width <= 1 || height <= 1) return
+
+        val maxEdge = maxOf(width, height)
+        val targetWorkMax = maxEdge.coerceAtMost(420)
+        val scale = targetWorkMax.toFloat() / maxEdge.toFloat()
+        val workW = (width * scale).roundToInt().coerceIn(2, width)
+        val workH = (height * scale).roundToInt().coerceIn(2, height)
+
+        val workBitmap = Bitmap.createScaledBitmap(targetBitmap, workW, workH, true)
+        val maskBitmap = Bitmap.createBitmap(workW, workH, Bitmap.Config.ARGB_8888)
+        try {
+            val workPixels = IntArray(workW * workH)
+            workBitmap.getPixels(workPixels, 0, workW, 0, 0, workW, workH)
+            val radius = PhotoRetouchEffects.computeBlurRadius(blur.intensity, maxOf(workW, workH))
+            PhotoRetouchEffects.boxBlurArgbInPlace(workPixels, workW, workH, radius, iterations = 2)
+            workBitmap.setPixels(workPixels, 0, workW, 0, 0, workW, workH)
+
+            val maskCanvas = Canvas(maskBitmap)
+            if (blur.mode == PhotoBlurMode.BACKGROUND) {
+                maskCanvas.drawColor(android.graphics.Color.WHITE)
+                val ( _, outerR, innerStop) = PhotoRetouchEffects.computeBackgroundBlurGradientStops(
+                    workW.toFloat(),
+                    workH.toFloat(),
+                    blur.focusRadius,
+                )
+                val fx = blur.focusX.coerceIn(0f, 1f) * workW
+                val fy = blur.focusY.coerceIn(0f, 1f) * workH
+                val dstOutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+                    shader = RadialGradient(
+                        fx,
+                        fy,
+                        outerR,
+                        intArrayOf(
+                            android.graphics.Color.WHITE,
+                            android.graphics.Color.WHITE,
+                            android.graphics.Color.TRANSPARENT,
+                        ),
+                        floatArrayOf(0f, innerStop, 1f),
+                        Shader.TileMode.CLAMP,
+                    )
+                }
+                maskCanvas.drawCircle(fx, fy, outerR, dstOutPaint)
+            }
+
+            if (blur.strokes.isNotEmpty()) {
+                val shortSide = kotlin.math.min(workW, workH).toFloat()
+                val eraserMode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+                val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeCap = Paint.Cap.ROUND
+                    strokeJoin = Paint.Join.ROUND
+                }
+                val path = Path()
+                blur.strokes.forEach { stroke ->
+                    if (stroke.points.isEmpty()) return@forEach
+                    val diameter = (stroke.sizeFraction.coerceIn(0.01f, 0.35f) * shortSide).coerceAtLeast(2f)
+                    strokePaint.strokeWidth = diameter
+                    strokePaint.xfermode = if (stroke.isEraser) eraserMode else null
+                    strokePaint.color = android.graphics.Color.WHITE
+                    if (stroke.points.size == 1) {
+                        val pt = stroke.points.first()
+                        strokePaint.style = Paint.Style.FILL
+                        maskCanvas.drawCircle(pt.x * workW, pt.y * workH, diameter * 0.5f, strokePaint)
+                        strokePaint.style = Paint.Style.STROKE
+                    } else {
+                        path.reset()
+                        val first = stroke.points.first()
+                        path.moveTo(first.x * workW, first.y * workH)
+                        for (i in 1 until stroke.points.size) {
+                            val pt = stroke.points[i]
+                            path.lineTo(pt.x * workW, pt.y * workH)
+                        }
+                        maskCanvas.drawPath(path, strokePaint)
+                    }
+                }
+            }
+
+            val dstRect = RectF(0f, 0f, width.toFloat(), height.toFloat())
+            val targetCanvas = Canvas(targetBitmap)
+            val saveCount = targetCanvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), null)
+            val filterPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            targetCanvas.drawBitmap(workBitmap, null, dstRect, filterPaint)
+            val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+            }
+            targetCanvas.drawBitmap(maskBitmap, null, dstRect, maskPaint)
+            targetCanvas.restoreToCount(saveCount)
+        } finally {
+            if (workBitmap !== targetBitmap && !workBitmap.isRecycled) workBitmap.recycle()
+            if (!maskBitmap.isRecycled) maskBitmap.recycle()
+        }
     }
 
     private fun applyPixelEffectsWithStrips(

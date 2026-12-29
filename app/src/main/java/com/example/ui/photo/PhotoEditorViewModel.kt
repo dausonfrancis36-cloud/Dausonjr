@@ -28,6 +28,9 @@ import com.example.domain.model.MediaAsset
 import com.example.domain.model.MediaType
 import com.example.domain.model.NormalizedCropRect
 import com.example.domain.model.PerformanceTier
+import com.example.domain.model.PhotoBlurMode
+import com.example.domain.model.PhotoBlurState
+import com.example.domain.model.PhotoBlurStroke
 import com.example.domain.model.PhotoBrushStroke
 import com.example.domain.model.PhotoCollageState
 import com.example.domain.model.PhotoCreativeDefaults
@@ -39,6 +42,7 @@ import com.example.domain.model.PhotoFramePreset
 import com.example.domain.model.PhotoGraphicKind
 import com.example.domain.model.PhotoGraphicOverlay
 import com.example.domain.model.PhotoOverlayDefaults
+import com.example.domain.model.PhotoRetouchDefaults
 import com.example.domain.model.PhotoShapeType
 import com.example.domain.model.PhotoStickerPreset
 import com.example.domain.model.PhotoTextAlign
@@ -47,6 +51,7 @@ import com.example.domain.model.PhotoWatermarkPosition
 import com.example.domain.model.PhotoWatermarkState
 import com.example.domain.model.PhotoWatermarkType
 import com.example.domain.model.ProjectStatus
+import com.example.domain.model.RedEyeCorrection
 import com.example.domain.model.StudioProject
 import com.example.domain.model.StudioType
 import com.example.domain.photo.PhotoColorMath
@@ -68,6 +73,8 @@ enum class PhotoToolTab(val label: String) {
     CROP("Crop & Rotate"),
     ADJUST("Adjust"),
     FILTERS("Filters"),
+    RED_EYE("Red-Eye"),
+    BLUR("Blur"),
     TEXT("Text"),
     FRAME("Frame"),
     STICKERS("Stickers"),
@@ -87,6 +94,10 @@ data class PhotoEditorUiState(
     val selectedHslChannel: HslColorChannel = HslColorChannel.RED,
     val selectedTextId: String? = null,
     val selectedGraphicId: String? = null,
+    val redEyeRadiusFraction: Float = PhotoRetouchDefaults.DEFAULT_RED_EYE_RADIUS,
+    val redEyeStrength: Float = PhotoRetouchDefaults.DEFAULT_RED_EYE_STRENGTH,
+    val blurBrushSizeFraction: Float = PhotoRetouchDefaults.DEFAULT_BLUR_BRUSH_SIZE,
+    val blurIsEraser: Boolean = false,
     val brushColorArgb: Long = 0xFFEF4444L,
     val brushSizeFraction: Float = 0.015f,
     val brushOpacity: Float = 1f,
@@ -157,6 +168,8 @@ class PhotoEditorViewModel(
         val filmGrain: Float,
         val filmTexture: Float,
         val hslAdjustments: Map<HslColorChannel, HslChannelAdjustment>,
+        val redEyeCorrections: List<RedEyeCorrection>,
+        val blur: PhotoBlurState,
     )
 
     private var basePreviewBitmap: Bitmap? = null
@@ -1592,6 +1605,121 @@ class PhotoEditorViewModel(
         }
     }
 
+    // --- Red-Eye Removal Controls ---
+
+    fun setRedEyeRadius(radiusFraction: Float) {
+        val clamped = radiusFraction.coerceIn(
+            PhotoRetouchDefaults.MIN_RED_EYE_RADIUS,
+            PhotoRetouchDefaults.MAX_RED_EYE_RADIUS,
+        )
+        _uiState.update { it.copy(redEyeRadiusFraction = clamped) }
+    }
+
+    fun setRedEyeStrength(strength: Float) {
+        val clamped = strength.coerceIn(
+            PhotoRetouchDefaults.MIN_RED_EYE_STRENGTH,
+            PhotoRetouchDefaults.MAX_RED_EYE_STRENGTH,
+        )
+        _uiState.update { it.copy(redEyeStrength = clamped) }
+    }
+
+    fun addRedEyeCorrection(normalizedX: Float, normalizedY: Float) {
+        val ui = _uiState.value
+        val current = ui.editState
+        val correction = RedEyeCorrection(
+            id = "re_${System.nanoTime()}",
+            x = normalizedX.coerceIn(0f, 1f),
+            y = normalizedY.coerceIn(0f, 1f),
+            radiusFraction = ui.redEyeRadiusFraction,
+            strength = ui.redEyeStrength,
+        )
+        commitNewState(current.copy(redEyeCorrections = current.redEyeCorrections + correction))
+    }
+
+    fun clearAllRedEyeCorrections() {
+        val current = _uiState.value.editState
+        if (current.redEyeCorrections.isEmpty()) return
+        commitNewState(current.copy(redEyeCorrections = emptyList()))
+    }
+
+    // --- Blur Effect Controls ---
+
+    fun setBlurMode(mode: PhotoBlurMode) {
+        val current = _uiState.value.editState
+        val nextIntensity = if (current.blur.intensity <= 0.005f) 0.45f else current.blur.intensity
+        _uiState.update { it.copy(blurIsEraser = false) }
+        commitNewState(current.copy(blur = current.blur.copy(mode = mode, intensity = nextIntensity)))
+    }
+
+    fun updateBlurIntensityLive(intensity: Float) {
+        val current = _uiState.value.editState
+        updateDraftState(current.copy(blur = current.blur.copy(intensity = intensity.coerceIn(0f, 1f))))
+    }
+
+    fun updateBlurFocusRadiusLive(focusRadius: Float) {
+        val current = _uiState.value.editState
+        val clamped = focusRadius.coerceIn(
+            PhotoRetouchDefaults.MIN_BLUR_FOCUS_RADIUS,
+            PhotoRetouchDefaults.MAX_BLUR_FOCUS_RADIUS,
+        )
+        updateDraftState(current.copy(blur = current.blur.copy(focusRadius = clamped)))
+    }
+
+    fun moveBlurFocusLive(normalizedX: Float, normalizedY: Float) {
+        val current = _uiState.value.editState
+        updateDraftState(
+            current.copy(
+                blur = current.blur.copy(
+                    focusX = normalizedX.coerceIn(0f, 1f),
+                    focusY = normalizedY.coerceIn(0f, 1f),
+                )
+            )
+        )
+    }
+
+    fun setBlurBrushSize(sizeFraction: Float) {
+        val clamped = sizeFraction.coerceIn(
+            PhotoRetouchDefaults.MIN_BLUR_BRUSH_SIZE,
+            PhotoRetouchDefaults.MAX_BLUR_BRUSH_SIZE,
+        )
+        _uiState.update { it.copy(blurBrushSizeFraction = clamped) }
+    }
+
+    fun setBlurEraser(isEraser: Boolean) {
+        _uiState.update { it.copy(blurIsEraser = isEraser) }
+    }
+
+    fun commitBlurStroke(stroke: PhotoBlurStroke) {
+        if (stroke.points.isEmpty()) return
+        val current = _uiState.value.editState
+        val nextIntensity = if (!stroke.isEraser && current.blur.intensity <= 0.005f) {
+            0.45f
+        } else {
+            current.blur.intensity
+        }
+        commitNewState(
+            current.copy(
+                blur = current.blur.copy(
+                    intensity = nextIntensity,
+                    strokes = current.blur.strokes + stroke,
+                )
+            )
+        )
+    }
+
+    fun clearBlurStrokes() {
+        val current = _uiState.value.editState
+        if (current.blur.strokes.isEmpty()) return
+        commitNewState(current.copy(blur = current.blur.copy(strokes = emptyList())))
+    }
+
+    fun resetBlur() {
+        val current = _uiState.value.editState
+        if (current.blur == PhotoBlurState()) return
+        _uiState.update { it.copy(blurIsEraser = false) }
+        commitNewState(current.copy(blur = PhotoBlurState()))
+    }
+
     // --- History & Original Comparison ---
 
     fun commitCurrentDraft() {
@@ -1924,6 +2052,8 @@ class PhotoEditorViewModel(
                 filmGrain = stateToRender.filmGrain,
                 filmTexture = stateToRender.filmTexture,
                 hslAdjustments = stateToRender.hslAdjustments,
+                redEyeCorrections = stateToRender.redEyeCorrections,
+                blur = stateToRender.blur,
             )
         } else {
             null

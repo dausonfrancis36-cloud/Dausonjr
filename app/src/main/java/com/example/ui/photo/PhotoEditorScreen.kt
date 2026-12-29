@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.BorderOuter
 import androidx.compose.material.icons.rounded.BrandingWatermark
 import androidx.compose.material.icons.rounded.Brush
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.PhotoSizeSelectLarge
+import androidx.compose.material.icons.rounded.RemoveRedEye
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.TextFields
@@ -389,6 +391,9 @@ fun PhotoEditorScreen(
                         onPickCollagePhotos = launchCollagePicker,
                         onSelectCollageSlot = viewModel::selectCollageSlot,
                         onPanCollageSlotLive = viewModel::panCollageSlotLive,
+                        onAddRedEye = viewModel::addRedEyeCorrection,
+                        onMoveBlurFocusLive = viewModel::moveBlurFocusLive,
+                        onCommitBlurStroke = viewModel::commitBlurStroke,
                         onCommitDraft = viewModel::commitCurrentDraft,
                         modifier = Modifier
                             .weight(1.35f)
@@ -436,6 +441,9 @@ fun PhotoEditorScreen(
                         onPickCollagePhotos = launchCollagePicker,
                         onSelectCollageSlot = viewModel::selectCollageSlot,
                         onPanCollageSlotLive = viewModel::panCollageSlotLive,
+                        onAddRedEye = viewModel::addRedEyeCorrection,
+                        onMoveBlurFocusLive = viewModel::moveBlurFocusLive,
+                        onCommitBlurStroke = viewModel::commitBlurStroke,
                         onCommitDraft = viewModel::commitCurrentDraft,
                         modifier = Modifier
                             .weight(if (hasActiveStage) 1.2f else 1f)
@@ -528,6 +536,8 @@ private fun PhotoInspectorContainer(
                             PhotoToolTab.CROP -> Icons.Rounded.Crop
                             PhotoToolTab.ADJUST -> Icons.Rounded.Tune
                             PhotoToolTab.FILTERS -> Icons.Rounded.AutoFixHigh
+                            PhotoToolTab.RED_EYE -> Icons.Rounded.RemoveRedEye
+                            PhotoToolTab.BLUR -> Icons.Rounded.BlurOn
                             PhotoToolTab.TEXT -> Icons.Rounded.TextFields
                             PhotoToolTab.FRAME -> Icons.Rounded.BorderOuter
                             PhotoToolTab.STICKERS -> Icons.Rounded.AutoAwesome
@@ -677,6 +687,41 @@ private fun PhotoInspectorContainer(
                             onSelectFilter = viewModel::selectFilter,
                             onResetFilter = viewModel::resetFilter,
                             onStrengthLive = viewModel::updateFilterStrengthLive,
+                            onCommitDraft = viewModel::commitCurrentDraft,
+                        )
+                    }
+
+                    PhotoToolTab.RED_EYE -> if (adjustUnlocked) {
+                        RedEyePanel(
+                            correctionCount = state.editState.redEyeCorrections.size,
+                            radiusFraction = state.redEyeRadiusFraction,
+                            strength = state.redEyeStrength,
+                            canUndo = state.canUndo,
+                            canRedo = state.canRedo,
+                            onRadiusChange = viewModel::setRedEyeRadius,
+                            onStrengthChange = viewModel::setRedEyeStrength,
+                            onUndo = viewModel::undo,
+                            onRedo = viewModel::redo,
+                            onClearAll = viewModel::clearAllRedEyeCorrections,
+                        )
+                    }
+
+                    PhotoToolTab.BLUR -> if (adjustUnlocked) {
+                        BlurEffectPanel(
+                            blur = state.editState.blur,
+                            brushSizeFraction = state.blurBrushSizeFraction,
+                            isEraser = state.blurIsEraser,
+                            canUndo = state.canUndo,
+                            canRedo = state.canRedo,
+                            onSelectMode = viewModel::setBlurMode,
+                            onIntensityLive = viewModel::updateBlurIntensityLive,
+                            onFocusRadiusLive = viewModel::updateBlurFocusRadiusLive,
+                            onBrushSizeChange = viewModel::setBlurBrushSize,
+                            onSetEraser = viewModel::setBlurEraser,
+                            onUndo = viewModel::undo,
+                            onRedo = viewModel::redo,
+                            onClearStrokes = viewModel::clearBlurStrokes,
+                            onResetBlur = viewModel::resetBlur,
                             onCommitDraft = viewModel::commitCurrentDraft,
                         )
                     }

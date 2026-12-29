@@ -91,6 +91,7 @@ import com.example.domain.model.HslChannelAdjustment
 import com.example.domain.model.HslColorChannel
 import com.example.domain.model.MediaAsset
 import com.example.domain.model.NormalizedCropRect
+import com.example.domain.model.PhotoBlurStroke
 import com.example.domain.model.PhotoBrushStroke
 import com.example.domain.model.PhotoEditState
 import com.example.domain.model.PhotoExportFormat
@@ -133,6 +134,9 @@ internal fun PhotoPreviewStage(
     onPickCollagePhotos: () -> Unit = {},
     onSelectCollageSlot: (String?) -> Unit = {},
     onPanCollageSlotLive: (String, Float, Float) -> Unit = { _, _, _ -> },
+    onAddRedEye: (Float, Float) -> Unit = { _, _ -> },
+    onMoveBlurFocusLive: (Float, Float) -> Unit = { _, _ -> },
+    onCommitBlurStroke: (PhotoBlurStroke) -> Unit = {},
     onCommitDraft: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -381,6 +385,23 @@ internal fun PhotoPreviewStage(
                                     brushIsEraser = state.brushIsEraser,
                                     onCommitBrushStroke = onCommitBrushStroke,
                                     onMoveWatermarkLive = onMoveWatermarkLive,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+
+                            if (!state.isPreviewingOriginal &&
+                                (state.activeTab == PhotoToolTab.RED_EYE || state.activeTab == PhotoToolTab.BLUR)
+                            ) {
+                                PhotoRetouchGestureOverlay(
+                                    activeTab = state.activeTab,
+                                    redEyeCorrections = editState.redEyeCorrections,
+                                    blur = editState.blur,
+                                    blurBrushSizeFraction = state.blurBrushSizeFraction,
+                                    blurIsEraser = state.blurIsEraser,
+                                    onAddRedEye = onAddRedEye,
+                                    onMoveBlurFocusLive = onMoveBlurFocusLive,
+                                    onCommitBlurStroke = onCommitBlurStroke,
+                                    onCommitDraft = onCommitDraft,
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }

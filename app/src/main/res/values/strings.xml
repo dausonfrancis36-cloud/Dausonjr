@@ -79,6 +79,8 @@
     <string name="photo_watermark_import_logo">Import watermark logo</string>
     <string name="photo_collage_pick_photos">Select 2 to 6 photos</string>
     <string name="photo_collage_export">Export collage</string>
+    <string name="photo_redeye_clear">Clear red-eye corrections</string>
+    <string name="photo_blur_clear">Reset blur</string>
     <string name="photo_flip_horizontal">Flip horizontal</string>
     <string name="photo_flip_vertical">Flip vertical</string>
     <string name="photo_save">Save project</string>
