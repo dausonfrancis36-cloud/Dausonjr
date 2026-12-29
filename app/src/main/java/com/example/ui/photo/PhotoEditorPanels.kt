@@ -118,6 +118,10 @@ internal fun PhotoPreviewStage(
     onSelectLibraryPhoto: (MediaAsset) -> Unit,
     onToggleCompareOriginal: () -> Unit,
     onUpdateCropLive: (NormalizedCropRect) -> Unit,
+    onSelectText: (String?) -> Unit = {},
+    onSelectGraphic: (String?) -> Unit = {},
+    onMoveTextLive: (String, Float, Float) -> Unit = { _, _, _ -> },
+    onMoveGraphicLive: (String, Float, Float) -> Unit = { _, _, _ -> },
     onCommitDraft: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -320,6 +324,23 @@ internal fun PhotoPreviewStage(
                                         size = size,
                                     )
                                 }
+                            }
+
+                            if (!state.isPreviewingOriginal &&
+                                (editState.hasOverlays || state.activeTab == PhotoToolTab.TEXT || state.activeTab == PhotoToolTab.STICKERS)
+                            ) {
+                                PhotoOverlaysLayer(
+                                    editState = editState,
+                                    activeTab = state.activeTab,
+                                    selectedTextId = state.selectedTextId,
+                                    selectedGraphicId = state.selectedGraphicId,
+                                    onSelectText = onSelectText,
+                                    onSelectGraphic = onSelectGraphic,
+                                    onMoveTextLive = onMoveTextLive,
+                                    onMoveGraphicLive = onMoveGraphicLive,
+                                    onCommitDraft = onCommitDraft,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
                             }
 
                             if (state.activeTab == PhotoToolTab.CROP && !state.isPreviewingOriginal) {

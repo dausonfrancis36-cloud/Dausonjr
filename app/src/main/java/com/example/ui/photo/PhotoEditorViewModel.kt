@@ -28,6 +28,15 @@ import com.example.domain.model.PerformanceTier
 import com.example.domain.model.PhotoEditState
 import com.example.domain.model.PhotoExportFormat
 import com.example.domain.model.PhotoFilterPreset
+import com.example.domain.model.PhotoFontFamily
+import com.example.domain.model.PhotoFramePreset
+import com.example.domain.model.PhotoGraphicKind
+import com.example.domain.model.PhotoGraphicOverlay
+import com.example.domain.model.PhotoOverlayDefaults
+import com.example.domain.model.PhotoShapeType
+import com.example.domain.model.PhotoStickerPreset
+import com.example.domain.model.PhotoTextAlign
+import com.example.domain.model.PhotoTextOverlay
 import com.example.domain.model.ProjectStatus
 import com.example.domain.model.StudioProject
 import com.example.domain.model.StudioType
@@ -48,6 +57,9 @@ enum class PhotoToolTab(val label: String) {
     CROP("Crop & Rotate"),
     ADJUST("Adjust"),
     FILTERS("Filters"),
+    TEXT("Text"),
+    FRAME("Frame"),
+    STICKERS("Stickers"),
     RESIZE("Resize"),
 }
 
@@ -59,6 +71,8 @@ data class PhotoEditorUiState(
     val editState: PhotoEditState = PhotoEditState(),
     val activeTab: PhotoToolTab = PhotoToolTab.ADJUST,
     val selectedHslChannel: HslColorChannel = HslColorChannel.RED,
+    val selectedTextId: String? = null,
+    val selectedGraphicId: String? = null,
     val previewBitmap: ImageBitmap? = null,
     val previewWidth: Int = 0,
     val previewHeight: Int = 0,
@@ -882,6 +896,271 @@ class PhotoEditorViewModel(
         updateDraftState(_uiState.value.editState.copy(filterStrength = strength.coerceIn(0f, 1f)))
     }
 
+    // --- Text & Typography Overlays ---
+
+    fun addTextOverlay(initialText: String = "Your Text") {
+        val current = _uiState.value.editState
+        val offset = ((current.textOverlays.size % 5) - 2) * 0.04f
+        val newOverlay = PhotoTextOverlay(
+            id = "txt_${System.nanoTime()}",
+            text = initialText.ifBlank { "Your Text" },
+            x = PhotoOverlayDefaults.clampNormalizedCoord(0.5f + offset),
+            y = PhotoOverlayDefaults.clampNormalizedCoord(0.5f + offset),
+        )
+        _uiState.update { it.copy(selectedTextId = newOverlay.id, selectedGraphicId = null) }
+        commitNewState(current.copy(textOverlays = current.textOverlays + newOverlay))
+    }
+
+    fun selectTextOverlay(id: String?) {
+        _uiState.update { it.copy(selectedTextId = id, selectedGraphicId = if (id != null) null else it.selectedGraphicId) }
+    }
+
+    fun updateSelectedTextContent(text: String) {
+        val id = _uiState.value.selectedTextId ?: return
+        updateTextOverlayDraft(id) { it.copy(text = text) }
+    }
+
+    fun updateSelectedTextFont(fontFamily: PhotoFontFamily) {
+        val id = _uiState.value.selectedTextId ?: return
+        commitTextOverlayUpdate(id) { it.copy(fontFamily = fontFamily) }
+    }
+
+    fun updateSelectedTextSizeLive(sizeSp: Float) {
+        val id = _uiState.value.selectedTextId ?: return
+        val clamped = sizeSp.coerceIn(PhotoOverlayDefaults.MIN_FONT_SIZE_SP, PhotoOverlayDefaults.MAX_FONT_SIZE_SP)
+        updateTextOverlayDraft(id) { it.copy(fontSizeSp = clamped) }
+    }
+
+    fun updateSelectedTextColor(colorArgb: Long) {
+        val id = _uiState.value.selectedTextId ?: return
+        commitTextOverlayUpdate(id) { it.copy(colorArgb = colorArgb) }
+    }
+
+    fun updateSelectedTextAlignment(alignment: PhotoTextAlign) {
+        val id = _uiState.value.selectedTextId ?: return
+        commitTextOverlayUpdate(id) { it.copy(alignment = alignment) }
+    }
+
+    fun toggleSelectedTextBold() {
+        val id = _uiState.value.selectedTextId ?: return
+        commitTextOverlayUpdate(id) { it.copy(bold = !it.bold) }
+    }
+
+    fun toggleSelectedTextItalic() {
+        val id = _uiState.value.selectedTextId ?: return
+        commitTextOverlayUpdate(id) { it.copy(italic = !it.italic) }
+    }
+
+    fun updateSelectedTextRotationLive(degrees: Float) {
+        val id = _uiState.value.selectedTextId ?: return
+        val clamped = PhotoOverlayDefaults.clampRotation(degrees)
+        updateTextOverlayDraft(id) { it.copy(rotationDegrees = clamped) }
+    }
+
+    fun toggleSelectedTextBackground() {
+        val id = _uiState.value.selectedTextId ?: return
+        commitTextOverlayUpdate(id) { it.copy(hasBackground = !it.hasBackground) }
+    }
+
+    fun updateSelectedTextBackgroundColor(colorArgb: Long) {
+        val id = _uiState.value.selectedTextId ?: return
+        commitTextOverlayUpdate(id) { it.copy(hasBackground = true, backgroundColorArgb = colorArgb) }
+    }
+
+    fun toggleSelectedTextShadow() {
+        val id = _uiState.value.selectedTextId ?: return
+        commitTextOverlayUpdate(id) { it.copy(hasShadow = !it.hasShadow) }
+    }
+
+    fun moveTextOverlayLive(id: String, x: Float, y: Float) {
+        updateTextOverlayDraft(id) {
+            it.copy(
+                x = PhotoOverlayDefaults.clampNormalizedCoord(x),
+                y = PhotoOverlayDefaults.clampNormalizedCoord(y),
+            )
+        }
+    }
+
+    fun deleteTextOverlay(id: String) {
+        val current = _uiState.value.editState
+        val next = current.textOverlays.filterNot { it.id == id }
+        if (next.size == current.textOverlays.size) return
+        _uiState.update { state ->
+            state.copy(selectedTextId = next.lastOrNull()?.id.takeIf { state.selectedTextId == id } ?: state.selectedTextId)
+        }
+        commitNewState(current.copy(textOverlays = next))
+    }
+
+    private fun updateTextOverlayDraft(id: String, transform: (PhotoTextOverlay) -> PhotoTextOverlay) {
+        val current = _uiState.value.editState
+        var changed = false
+        val updated = current.textOverlays.map { item ->
+            if (item.id == id) {
+                val next = transform(item)
+                if (next != item) changed = true
+                next
+            } else {
+                item
+            }
+        }
+        if (changed) updateDraftState(current.copy(textOverlays = updated))
+    }
+
+    private fun commitTextOverlayUpdate(id: String, transform: (PhotoTextOverlay) -> PhotoTextOverlay) {
+        val current = _uiState.value.editState
+        var changed = false
+        val updated = current.textOverlays.map { item ->
+            if (item.id == id) {
+                val next = transform(item)
+                if (next != item) changed = true
+                next
+            } else {
+                item
+            }
+        }
+        if (changed) commitNewState(current.copy(textOverlays = updated))
+    }
+
+    // --- Borders & Frames ---
+
+    fun applyFramePreset(preset: PhotoFramePreset) {
+        val current = _uiState.value.editState
+        commitNewState(current.copy(border = PhotoOverlayDefaults.framePresetState(preset)))
+    }
+
+    fun updateBorderThicknessLive(thickness: Float) {
+        val current = _uiState.value.editState
+        val clamped = thickness.coerceIn(0f, PhotoOverlayDefaults.MAX_BORDER_THICKNESS)
+        updateDraftState(current.copy(border = current.border.copy(thickness = clamped)))
+    }
+
+    fun updateBorderColor(colorArgb: Long) {
+        val current = _uiState.value.editState
+        val nextThickness = if (current.border.thickness <= 0.001f) 0.04f else current.border.thickness
+        commitNewState(current.copy(border = current.border.copy(colorArgb = colorArgb, thickness = nextThickness)))
+    }
+
+    fun updateBorderCornerRadiusLive(radius: Float) {
+        val current = _uiState.value.editState
+        val clamped = radius.coerceIn(0f, PhotoOverlayDefaults.MAX_CORNER_RADIUS)
+        updateDraftState(current.copy(border = current.border.copy(cornerRadius = clamped)))
+    }
+
+    fun resetBorder() {
+        val current = _uiState.value.editState
+        if (!current.border.isActive) return
+        commitNewState(current.copy(border = PhotoOverlayDefaults.framePresetState(PhotoFramePreset.NONE)))
+    }
+
+    // --- Stickers & Shapes ---
+
+    fun addStickerOverlay(preset: PhotoStickerPreset) {
+        val current = _uiState.value.editState
+        val offset = ((current.graphicOverlays.size % 5) - 2) * 0.04f
+        val newOverlay = PhotoGraphicOverlay(
+            id = "stk_${System.nanoTime()}",
+            kind = PhotoGraphicKind.STICKER,
+            stickerPreset = preset,
+            x = PhotoOverlayDefaults.clampNormalizedCoord(0.5f + offset),
+            y = PhotoOverlayDefaults.clampNormalizedCoord(0.5f + offset),
+            sizeFraction = 0.24f,
+        )
+        _uiState.update { it.copy(selectedGraphicId = newOverlay.id, selectedTextId = null) }
+        commitNewState(current.copy(graphicOverlays = current.graphicOverlays + newOverlay))
+    }
+
+    fun addShapeOverlay(shapeType: PhotoShapeType) {
+        val current = _uiState.value.editState
+        val offset = ((current.graphicOverlays.size % 5) - 2) * 0.04f
+        val newOverlay = PhotoGraphicOverlay(
+            id = "shp_${System.nanoTime()}",
+            kind = PhotoGraphicKind.SHAPE,
+            shapeType = shapeType,
+            x = PhotoOverlayDefaults.clampNormalizedCoord(0.5f + offset),
+            y = PhotoOverlayDefaults.clampNormalizedCoord(0.5f + offset),
+            sizeFraction = 0.26f,
+            colorArgb = 0xFFEF4444L,
+            filled = shapeType != PhotoShapeType.ARROW && shapeType != PhotoShapeType.LINE,
+        )
+        _uiState.update { it.copy(selectedGraphicId = newOverlay.id, selectedTextId = null) }
+        commitNewState(current.copy(graphicOverlays = current.graphicOverlays + newOverlay))
+    }
+
+    fun selectGraphicOverlay(id: String?) {
+        _uiState.update { it.copy(selectedGraphicId = id, selectedTextId = if (id != null) null else it.selectedTextId) }
+    }
+
+    fun updateSelectedGraphicSizeLive(sizeFraction: Float) {
+        val id = _uiState.value.selectedGraphicId ?: return
+        val clamped = sizeFraction.coerceIn(PhotoOverlayDefaults.MIN_GRAPHIC_SIZE, PhotoOverlayDefaults.MAX_GRAPHIC_SIZE)
+        updateGraphicOverlayDraft(id) { it.copy(sizeFraction = clamped) }
+    }
+
+    fun updateSelectedGraphicRotationLive(degrees: Float) {
+        val id = _uiState.value.selectedGraphicId ?: return
+        val clamped = PhotoOverlayDefaults.clampRotation(degrees)
+        updateGraphicOverlayDraft(id) { it.copy(rotationDegrees = clamped) }
+    }
+
+    fun updateSelectedGraphicColor(colorArgb: Long) {
+        val id = _uiState.value.selectedGraphicId ?: return
+        commitGraphicOverlayUpdate(id) { it.copy(colorArgb = colorArgb) }
+    }
+
+    fun toggleSelectedGraphicFilled() {
+        val id = _uiState.value.selectedGraphicId ?: return
+        commitGraphicOverlayUpdate(id) { it.copy(filled = !it.filled) }
+    }
+
+    fun moveGraphicOverlayLive(id: String, x: Float, y: Float) {
+        updateGraphicOverlayDraft(id) {
+            it.copy(
+                x = PhotoOverlayDefaults.clampNormalizedCoord(x),
+                y = PhotoOverlayDefaults.clampNormalizedCoord(y),
+            )
+        }
+    }
+
+    fun deleteGraphicOverlay(id: String) {
+        val current = _uiState.value.editState
+        val next = current.graphicOverlays.filterNot { it.id == id }
+        if (next.size == current.graphicOverlays.size) return
+        _uiState.update { state ->
+            state.copy(selectedGraphicId = next.lastOrNull()?.id.takeIf { state.selectedGraphicId == id } ?: state.selectedGraphicId)
+        }
+        commitNewState(current.copy(graphicOverlays = next))
+    }
+
+    private fun updateGraphicOverlayDraft(id: String, transform: (PhotoGraphicOverlay) -> PhotoGraphicOverlay) {
+        val current = _uiState.value.editState
+        var changed = false
+        val updated = current.graphicOverlays.map { item ->
+            if (item.id == id) {
+                val next = transform(item)
+                if (next != item) changed = true
+                next
+            } else {
+                item
+            }
+        }
+        if (changed) updateDraftState(current.copy(graphicOverlays = updated))
+    }
+
+    private fun commitGraphicOverlayUpdate(id: String, transform: (PhotoGraphicOverlay) -> PhotoGraphicOverlay) {
+        val current = _uiState.value.editState
+        var changed = false
+        val updated = current.graphicOverlays.map { item ->
+            if (item.id == id) {
+                val next = transform(item)
+                if (next != item) changed = true
+                next
+            } else {
+                item
+            }
+        }
+        if (changed) commitNewState(current.copy(graphicOverlays = updated))
+    }
+
     // --- History & Original Comparison ---
 
     fun commitCurrentDraft() {
@@ -1123,9 +1402,13 @@ class PhotoEditorViewModel(
             sourceHeight = current.sourceHeight,
             state = current,
         )
-        _uiState.update {
-            it.copy(
+        _uiState.update { state ->
+            val validTextId = state.selectedTextId?.takeIf { id -> current.textOverlays.any { it.id == id } }
+            val validGraphicId = state.selectedGraphicId?.takeIf { id -> current.graphicOverlays.any { it.id == id } }
+            state.copy(
                 editState = current,
+                selectedTextId = validTextId,
+                selectedGraphicId = validGraphicId,
                 outputWidth = outW,
                 outputHeight = outH,
                 canUndo = history.canUndo,

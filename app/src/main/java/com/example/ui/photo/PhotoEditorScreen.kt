@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -26,7 +28,9 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.BorderOuter
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -34,6 +38,7 @@ import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.PhotoSizeSelectLarge
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -345,6 +350,10 @@ fun PhotoEditorScreen(
                         onSelectLibraryPhoto = viewModel::loadExistingLibraryPhoto,
                         onToggleCompareOriginal = viewModel::togglePreviewOriginal,
                         onUpdateCropLive = viewModel::updateCropLive,
+                        onSelectText = viewModel::selectTextOverlay,
+                        onSelectGraphic = viewModel::selectGraphicOverlay,
+                        onMoveTextLive = viewModel::moveTextOverlayLive,
+                        onMoveGraphicLive = viewModel::moveGraphicOverlayLive,
                         onCommitDraft = viewModel::commitCurrentDraft,
                         modifier = Modifier
                             .weight(1.35f)
@@ -378,6 +387,10 @@ fun PhotoEditorScreen(
                         onSelectLibraryPhoto = viewModel::loadExistingLibraryPhoto,
                         onToggleCompareOriginal = viewModel::togglePreviewOriginal,
                         onUpdateCropLive = viewModel::updateCropLive,
+                        onSelectText = viewModel::selectTextOverlay,
+                        onSelectGraphic = viewModel::selectGraphicOverlay,
+                        onMoveTextLive = viewModel::moveTextOverlayLive,
+                        onMoveGraphicLive = viewModel::moveGraphicOverlayLive,
                         onCommitDraft = viewModel::commitCurrentDraft,
                         modifier = Modifier
                             .weight(if (hasPhoto) 1.2f else 1f)
@@ -457,16 +470,18 @@ private fun PhotoInspectorContainer(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                FlowRow(
+                LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.weight(1f),
                 ) {
-                    PhotoToolTab.entries.forEach { tab ->
+                    items(PhotoToolTab.entries, key = { it.name }) { tab ->
                         val icon = when (tab) {
                             PhotoToolTab.CROP -> Icons.Rounded.Crop
                             PhotoToolTab.ADJUST -> Icons.Rounded.Tune
                             PhotoToolTab.FILTERS -> Icons.Rounded.AutoFixHigh
+                            PhotoToolTab.TEXT -> Icons.Rounded.TextFields
+                            PhotoToolTab.FRAME -> Icons.Rounded.BorderOuter
+                            PhotoToolTab.STICKERS -> Icons.Rounded.AutoAwesome
                             PhotoToolTab.RESIZE -> Icons.Rounded.PhotoSizeSelectLarge
                         }
                         FilterChip(
@@ -475,7 +490,7 @@ private fun PhotoInspectorContainer(
                             leadingIcon = {
                                 Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
                             },
-                            label = { Text(tab.label) },
+                            label = { Text(tab.label, maxLines = 1) },
                             modifier = Modifier.testTag("photo_tab_${tab.name.lowercase()}"),
                         )
                     }
@@ -592,6 +607,56 @@ private fun PhotoInspectorContainer(
                             onSelectFilter = viewModel::selectFilter,
                             onResetFilter = viewModel::resetFilter,
                             onStrengthLive = viewModel::updateFilterStrengthLive,
+                            onCommitDraft = viewModel::commitCurrentDraft,
+                        )
+                    }
+
+                    PhotoToolTab.TEXT -> if (adjustUnlocked) {
+                        TextOverlayPanel(
+                            textOverlays = state.editState.textOverlays,
+                            selectedTextId = state.selectedTextId,
+                            onAddText = { viewModel.addTextOverlay() },
+                            onSelectText = viewModel::selectTextOverlay,
+                            onTextContentChange = viewModel::updateSelectedTextContent,
+                            onFontChange = viewModel::updateSelectedTextFont,
+                            onSizeLive = viewModel::updateSelectedTextSizeLive,
+                            onColorChange = viewModel::updateSelectedTextColor,
+                            onAlignmentChange = viewModel::updateSelectedTextAlignment,
+                            onToggleBold = viewModel::toggleSelectedTextBold,
+                            onToggleItalic = viewModel::toggleSelectedTextItalic,
+                            onRotationLive = viewModel::updateSelectedTextRotationLive,
+                            onToggleBackground = viewModel::toggleSelectedTextBackground,
+                            onBackgroundColorChange = viewModel::updateSelectedTextBackgroundColor,
+                            onToggleShadow = viewModel::toggleSelectedTextShadow,
+                            onDeleteText = viewModel::deleteTextOverlay,
+                            onCommitDraft = viewModel::commitCurrentDraft,
+                        )
+                    }
+
+                    PhotoToolTab.FRAME -> if (adjustUnlocked) {
+                        BordersAndFramesPanel(
+                            border = state.editState.border,
+                            onSelectPreset = viewModel::applyFramePreset,
+                            onThicknessLive = viewModel::updateBorderThicknessLive,
+                            onColorChange = viewModel::updateBorderColor,
+                            onCornerRadiusLive = viewModel::updateBorderCornerRadiusLive,
+                            onResetBorder = viewModel::resetBorder,
+                            onCommitDraft = viewModel::commitCurrentDraft,
+                        )
+                    }
+
+                    PhotoToolTab.STICKERS -> if (adjustUnlocked) {
+                        StickersAndShapesPanel(
+                            graphicOverlays = state.editState.graphicOverlays,
+                            selectedGraphicId = state.selectedGraphicId,
+                            onAddSticker = viewModel::addStickerOverlay,
+                            onAddShape = viewModel::addShapeOverlay,
+                            onSelectGraphic = viewModel::selectGraphicOverlay,
+                            onSizeLive = viewModel::updateSelectedGraphicSizeLive,
+                            onRotationLive = viewModel::updateSelectedGraphicRotationLive,
+                            onColorChange = viewModel::updateSelectedGraphicColor,
+                            onToggleFilled = viewModel::toggleSelectedGraphicFilled,
+                            onDeleteGraphic = viewModel::deleteGraphicOverlay,
                             onCommitDraft = viewModel::commitCurrentDraft,
                         )
                     }

@@ -603,6 +603,10 @@ class PhotoProcessingEngine(
         if (applyColorFilter && state.hasActiveVignette) {
             applyVignetteToCanvas(canvas, safeW.toFloat(), safeH.toFloat(), state)
         }
+
+        if (applyColorFilter && state.hasOverlays) {
+            PhotoOverlayRenderer.drawAllOverlays(canvas, safeW.toFloat(), safeH.toFloat(), state)
+        }
         return output
     }
 

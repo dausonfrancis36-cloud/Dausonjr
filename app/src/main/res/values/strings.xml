@@ -70,6 +70,10 @@
     <string name="photo_reset_hsl_channel">Reset channel</string>
     <string name="photo_reset_hsl_all">Reset all HSL adjustments</string>
     <string name="photo_filter_original">Return to original appearance</string>
+    <string name="photo_add_text">Add text</string>
+    <string name="photo_delete_text">Delete selected text</string>
+    <string name="photo_reset_border">Remove border and frame</string>
+    <string name="photo_delete_graphic">Delete selected object</string>
     <string name="photo_flip_horizontal">Flip horizontal</string>
     <string name="photo_flip_vertical">Flip vertical</string>
     <string name="photo_save">Save project</string>

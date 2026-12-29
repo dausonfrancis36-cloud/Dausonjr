@@ -127,6 +127,9 @@ data class PhotoEditState(
     val hslAdjustments: Map<HslColorChannel, HslChannelAdjustment> = emptyMap(),
     val filter: PhotoFilterPreset = PhotoFilterPreset.NONE,
     val filterStrength: Float = 1f,
+    val border: PhotoBorderState = PhotoBorderState(),
+    val textOverlays: List<PhotoTextOverlay> = emptyList(),
+    val graphicOverlays: List<PhotoGraphicOverlay> = emptyList(),
 ) {
     val hasColorMatrixAdjustments: Boolean
         get() = kotlin.math.abs(brightness) > 0.001f ||
@@ -168,6 +171,9 @@ data class PhotoEditState(
             kotlin.math.abs(vignetteSize - 0.5f) > 0.005f ||
             kotlin.math.abs(vignetteSoftness - 0.6f) > 0.005f
 
+    val hasOverlays: Boolean
+        get() = border.isActive || textOverlays.isNotEmpty() || graphicOverlays.isNotEmpty()
+
     val hasVisualAdjustments: Boolean
         get() = !cropRect.isFullFrame ||
             (rotationQuarterTurns % 4) != 0 ||
@@ -181,6 +187,7 @@ data class PhotoEditState(
             hasColorGradingAdjustments ||
             hasPixelEffects ||
             hasActiveVignette ||
+            hasOverlays ||
             (filter != PhotoFilterPreset.NONE && filterStrength > 0.005f)
 
     fun resetEditsPreservingSource(): PhotoEditState = PhotoEditState(

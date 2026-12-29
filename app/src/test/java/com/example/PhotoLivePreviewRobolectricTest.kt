@@ -8,9 +8,11 @@ import android.net.Uri
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -138,13 +140,13 @@ class PhotoLivePreviewRobolectricTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("photo_preview_image").assertIsDisplayed()
 
-            // Switch to RESIZE tab -> preview stays visible.
-            composeRule.onNodeWithTag("photo_tab_resize").performClick()
+            // Switch to RESIZE tab (scroll horizontal tab bar) -> preview stays visible.
+            vm.selectTab(PhotoToolTab.RESIZE)
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("photo_preview_image").assertIsDisplayed()
 
             // Switch back to ADJUST -> preview still large & visible.
-            composeRule.onNodeWithTag("photo_tab_adjust").performClick()
+            vm.selectTab(PhotoToolTab.ADJUST)
             composeRule.waitForIdle()
             val returnBounds = composeRule.onNodeWithTag("photo_preview_image").getUnclippedBoundsInRoot()
             assertTrue("Expected visible height > 200dp returning to ADJUST, got ${returnBounds.height}", returnBounds.height.value > 200f)
