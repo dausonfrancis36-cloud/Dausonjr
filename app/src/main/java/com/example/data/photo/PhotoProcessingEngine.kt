@@ -9,6 +9,8 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.Shader
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
@@ -18,6 +20,7 @@ import android.provider.MediaStore
 import com.example.domain.model.PhotoEditState
 import com.example.domain.model.PhotoExportFormat
 import com.example.domain.photo.PhotoColorMath
+import com.example.domain.photo.PhotoPixelEffects
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -577,14 +580,154 @@ class PhotoProcessingEngine(
             postScale(safeW / cropW, safeH / cropH)
         }
 
+        val needsPixelEffects = state.hasPixelEffects
+        val hasColorMatrix = applyColorFilter && state.hasColorMatrixAdjustments
+
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG).apply {
-            if (applyColorFilter) {
+            if (hasColorMatrix && !needsPixelEffects) {
                 colorFilter = ColorMatrixColorFilter(ColorMatrix(PhotoColorMath.buildColorMatrix(state)))
             }
         }
 
         canvas.drawBitmap(sourceBitmap, matrix, paint)
+
+        if (needsPixelEffects) {
+            applyPixelEffectsWithStrips(
+                sourceBitmap = output,
+                targetBitmap = output,
+                state = state,
+                colorMatrix = if (hasColorMatrix) PhotoColorMath.buildColorMatrix(state) else null,
+            )
+        }
+
+        if (applyColorFilter && state.hasActiveVignette) {
+            applyVignetteToCanvas(canvas, safeW.toFloat(), safeH.toFloat(), state)
+        }
         return output
+    }
+
+    /**
+     * Renders Highlights/Shadows, Clarity, and Sharpness from [sourceBitmap] into [targetBitmap]
+     * using horizontal strip buffers so preview scrubbing avoids full-frame pixel duplication.
+     */
+    suspend fun renderPixelEffectsInto(
+        sourceBitmap: Bitmap,
+        targetBitmap: Bitmap,
+        state: PhotoEditState,
+    ) = withContext(Dispatchers.Default) {
+        applyPixelEffectsWithStrips(
+            sourceBitmap = sourceBitmap,
+            targetBitmap = targetBitmap,
+            state = state,
+            colorMatrix = null,
+        )
+    }
+
+    private fun applyPixelEffectsWithStrips(
+        sourceBitmap: Bitmap,
+        targetBitmap: Bitmap,
+        state: PhotoEditState,
+        colorMatrix: FloatArray?,
+    ) {
+        val width = sourceBitmap.width
+        val height = sourceBitmap.height
+        if (width <= 0 || height <= 0) return
+
+        val applyTone = state.hasToneRecoveryAdjustments
+        val applySharp = state.sharpness > 0.005f
+        val applyClarity = kotlin.math.abs(state.clarity) > 0.005f
+        if (!applyTone && !applySharp && !applyClarity && colorMatrix == null) return
+
+        val stripHeight = 64.coerceAtMost(height)
+        val stripPixels = IntArray(width * stripHeight)
+
+        // Extract compact 1-byte/pixel luminance plane only when Sharpness or Clarity needs neighbors.
+        val luma = if (applySharp || applyClarity) {
+            ByteArray(width * height).also { plane ->
+                var y = 0
+                while (y < height) {
+                    val rows = (height - y).coerceAtMost(stripHeight)
+                    sourceBitmap.getPixels(stripPixels, 0, width, 0, y, width, rows)
+                    val baseIdx = y * width
+                    val count = rows * width
+                    for (i in 0 until count) {
+                        val c = stripPixels[i]
+                        val r = (c ushr 16) and 0xFF
+                        val g = (c ushr 8) and 0xFF
+                        val b = c and 0xFF
+                        plane[baseIdx + i] = ((r * 77 + g * 150 + b * 29) shr 8).toByte()
+                    }
+                    y += rows
+                }
+            }
+        } else {
+            null
+        }
+
+        val blurLuma = if (applyClarity && luma != null) {
+            PhotoPixelEffects.buildClarityBlurredLuma(luma, width, height)
+        } else {
+            null
+        }
+
+        val toneLut = if (applyTone) {
+            PhotoPixelEffects.buildToneDeltaLut(state.highlights, state.shadows)
+        } else {
+            null
+        }
+        val sharpAmt = if (applySharp) state.sharpness.coerceIn(0f, 1f) * 1.4f else 0f
+        val clarityAmt = if (applyClarity) state.clarity.coerceIn(-1f, 1f) * 0.9f else 0f
+
+        var y = 0
+        while (y < height) {
+            val rows = (height - y).coerceAtMost(stripHeight)
+            sourceBitmap.getPixels(stripPixels, 0, width, 0, y, width, rows)
+            PhotoPixelEffects.applyStripRows(
+                stripPixels = stripPixels,
+                width = width,
+                height = height,
+                startY = y,
+                rowCount = rows,
+                luma = luma,
+                blurLuma = blurLuma,
+                toneLut = toneLut,
+                sharpAmt = sharpAmt,
+                clarityAmt = clarityAmt,
+                colorMatrix = colorMatrix,
+            )
+            targetBitmap.setPixels(stripPixels, 0, width, 0, y, width, rows)
+            y += rows
+        }
+    }
+
+    private fun applyVignetteToCanvas(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        state: PhotoEditState,
+    ) {
+        val params = PhotoPixelEffects.computeVignetteParams(
+            width = width,
+            height = height,
+            intensity = state.vignetteIntensity,
+            size = state.vignetteSize,
+            softness = state.vignetteSoftness,
+        ) ?: return
+
+        val rgb = if (params.isDark) 0x000000 else 0xFFFFFF
+        val edgeColor = ((params.alpha * 255f).roundToInt().coerceIn(0, 255) shl 24) or rgb
+        val shader = RadialGradient(
+            params.centerX,
+            params.centerY,
+            params.radius,
+            intArrayOf(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT, edgeColor),
+            floatArrayOf(0f, params.innerStop, params.outerStop),
+            Shader.TileMode.CLAMP,
+        )
+        val vignettePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
+            this.shader = shader
+        }
+        canvas.drawRect(0f, 0f, width, height, vignettePaint)
     }
 
     private fun compressBitmapAndCount(

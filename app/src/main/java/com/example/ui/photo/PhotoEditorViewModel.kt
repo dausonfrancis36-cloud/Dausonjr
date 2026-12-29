@@ -105,10 +105,25 @@ class PhotoEditorViewModel(
         val maxRenderDimension: Int,
     )
 
+    private data class PreviewEffectsKey(
+        val geometryKey: PreviewGeometryKey,
+        val highlights: Float,
+        val shadows: Float,
+        val sharpness: Float,
+        val clarity: Float,
+    )
+
     private var basePreviewBitmap: Bitmap? = null
     private var activeRenderedBitmap: Bitmap? = null
     private var activeRenderedImageBitmap: ImageBitmap? = null
     private var renderedGeometryKey: PreviewGeometryKey? = null
+    private var effectBufferA: Bitmap? = null
+    private var effectImageA: ImageBitmap? = null
+    private var effectBufferB: Bitmap? = null
+    private var effectImageB: ImageBitmap? = null
+    private var useEffectSlotA: Boolean = true
+    private var renderedEffectsKey: PreviewEffectsKey? = null
+    private var activeEffectImageBitmap: ImageBitmap? = null
     private var renderJob: Job? = null
     private var projectIdToLoad: String? = initialProjectId
     private var loadedSourceKey: String? = null
@@ -342,6 +357,8 @@ class PhotoEditorViewModel(
                 val oldBase = basePreviewBitmap
                 basePreviewBitmap = decodeResult.previewBitmap
                 renderedGeometryKey = null
+                renderedEffectsKey = null
+                activeEffectImageBitmap = null
                 if (oldBase != null && oldBase !== decodeResult.previewBitmap && !oldBase.isRecycled) {
                     oldBase.recycle()
                 }
@@ -617,6 +634,106 @@ class PhotoEditorViewModel(
                 tint = 0f,
                 saturation = 1f,
                 vibrance = 0f,
+            )
+        )
+    }
+
+    // --- Highlights & Shadows ---
+
+    fun updateHighlightsLive(value: Float) {
+        updateDraftState(_uiState.value.editState.copy(highlights = value.coerceIn(-1f, 1f)))
+    }
+
+    fun resetHighlights() {
+        val current = _uiState.value.editState
+        if (abs(current.highlights) <= 0.0001f) return
+        commitNewState(current.copy(highlights = 0f))
+    }
+
+    fun updateShadowsLive(value: Float) {
+        updateDraftState(_uiState.value.editState.copy(shadows = value.coerceIn(-1f, 1f)))
+    }
+
+    fun resetShadows() {
+        val current = _uiState.value.editState
+        if (abs(current.shadows) <= 0.0001f) return
+        commitNewState(current.copy(shadows = 0f))
+    }
+
+    fun resetHighlightsShadows() {
+        val current = _uiState.value.editState
+        if (!current.hasToneRecoveryAdjustments) return
+        commitNewState(current.copy(highlights = 0f, shadows = 0f))
+    }
+
+    // --- Sharpness & Clarity ---
+
+    fun updateSharpnessLive(value: Float) {
+        updateDraftState(_uiState.value.editState.copy(sharpness = value.coerceIn(0f, 1f)))
+    }
+
+    fun resetSharpness() {
+        val current = _uiState.value.editState
+        if (abs(current.sharpness) <= 0.0001f) return
+        commitNewState(current.copy(sharpness = 0f))
+    }
+
+    fun updateClarityLive(value: Float) {
+        updateDraftState(_uiState.value.editState.copy(clarity = value.coerceIn(-1f, 1f)))
+    }
+
+    fun resetClarity() {
+        val current = _uiState.value.editState
+        if (abs(current.clarity) <= 0.0001f) return
+        commitNewState(current.copy(clarity = 0f))
+    }
+
+    fun resetSharpnessClarity() {
+        val current = _uiState.value.editState
+        if (!current.hasDetailAdjustments) return
+        commitNewState(current.copy(sharpness = 0f, clarity = 0f))
+    }
+
+    // --- Vignette ---
+
+    fun updateVignetteIntensityLive(value: Float) {
+        updateDraftState(_uiState.value.editState.copy(vignetteIntensity = value.coerceIn(-1f, 1f)))
+    }
+
+    fun resetVignetteIntensity() {
+        val current = _uiState.value.editState
+        if (abs(current.vignetteIntensity) <= 0.0001f) return
+        commitNewState(current.copy(vignetteIntensity = 0f))
+    }
+
+    fun updateVignetteSizeLive(value: Float) {
+        updateDraftState(_uiState.value.editState.copy(vignetteSize = value.coerceIn(0f, 1f)))
+    }
+
+    fun resetVignetteSize() {
+        val current = _uiState.value.editState
+        if (abs(current.vignetteSize - 0.5f) <= 0.0001f) return
+        commitNewState(current.copy(vignetteSize = 0.5f))
+    }
+
+    fun updateVignetteSoftnessLive(value: Float) {
+        updateDraftState(_uiState.value.editState.copy(vignetteSoftness = value.coerceIn(0.05f, 1f)))
+    }
+
+    fun resetVignetteSoftness() {
+        val current = _uiState.value.editState
+        if (abs(current.vignetteSoftness - 0.6f) <= 0.0001f) return
+        commitNewState(current.copy(vignetteSoftness = 0.6f))
+    }
+
+    fun resetVignette() {
+        val current = _uiState.value.editState
+        if (!current.hasVignetteAdjustments) return
+        commitNewState(
+            current.copy(
+                vignetteIntensity = 0f,
+                vignetteSize = 0.5f,
+                vignetteSoftness = 0.6f,
             )
         )
     }
@@ -953,7 +1070,20 @@ class PhotoEditorViewModel(
             maxRenderDimension = maxRenderDimension,
         )
 
-        // Reuse the cached geometry bitmap when only color adjustments (e.g. brightness/contrast) changed.
+        val needsPixelEffects = stateToRender.hasPixelEffects
+        val effectsKey = if (needsPixelEffects) {
+            PreviewEffectsKey(
+                geometryKey = geometryKey,
+                highlights = stateToRender.highlights,
+                shadows = stateToRender.shadows,
+                sharpness = stateToRender.sharpness,
+                clarity = stateToRender.clarity,
+            )
+        } else {
+            null
+        }
+
+        // Reuse cached bitmaps when only GPU-accelerated ColorMatrix or Vignette values changed.
         val cachedRendered = activeRenderedBitmap
         val cachedImageBitmap = activeRenderedImageBitmap
         if (renderedGeometryKey == geometryKey &&
@@ -961,50 +1091,134 @@ class PhotoEditorViewModel(
             !cachedRendered.isRecycled &&
             cachedImageBitmap != null
         ) {
-            if (snapshot.previewBitmap !== cachedImageBitmap ||
-                snapshot.previewWidth != cachedRendered.width ||
-                snapshot.previewHeight != cachedRendered.height
-            ) {
-                _uiState.update {
-                    it.copy(
-                        previewBitmap = cachedImageBitmap,
-                        previewWidth = cachedRendered.width,
-                        previewHeight = cachedRendered.height,
-                    )
+            if (!needsPixelEffects) {
+                renderJob?.cancel()
+                if (snapshot.previewBitmap !== cachedImageBitmap ||
+                    snapshot.previewWidth != cachedRendered.width ||
+                    snapshot.previewHeight != cachedRendered.height
+                ) {
+                    _uiState.update {
+                        it.copy(
+                            previewBitmap = cachedImageBitmap,
+                            previewWidth = cachedRendered.width,
+                            previewHeight = cachedRendered.height,
+                        )
+                    }
                 }
+                return
             }
-            return
+
+            val cachedEffectImage = activeEffectImageBitmap
+            if (renderedEffectsKey == effectsKey && cachedEffectImage != null) {
+                if (snapshot.previewBitmap !== cachedEffectImage ||
+                    snapshot.previewWidth != cachedRendered.width ||
+                    snapshot.previewHeight != cachedRendered.height
+                ) {
+                    _uiState.update {
+                        it.copy(
+                            previewBitmap = cachedEffectImage,
+                            previewWidth = cachedRendered.width,
+                            previewHeight = cachedRendered.height,
+                        )
+                    }
+                }
+                return
+            }
         }
 
         renderJob?.cancel()
         renderJob = viewModelScope.launch {
-            val rendered = photoEngine.renderPreviewBitmap(
-                basePreviewBitmap = base,
-                state = stateToRender,
-                applyCrop = applyCrop,
-                maxRenderDimension = maxRenderDimension,
-                applyColorFilter = false,
+            val geometryBitmap: Bitmap
+            val geometryImageBitmap: ImageBitmap
+            if (renderedGeometryKey == geometryKey &&
+                activeRenderedBitmap != null &&
+                !activeRenderedBitmap!!.isRecycled &&
+                activeRenderedImageBitmap != null
+            ) {
+                geometryBitmap = activeRenderedBitmap!!
+                geometryImageBitmap = activeRenderedImageBitmap!!
+            } else {
+                val rendered = photoEngine.renderPreviewBitmap(
+                    basePreviewBitmap = base,
+                    state = stateToRender,
+                    applyCrop = applyCrop,
+                    maxRenderDimension = maxRenderDimension,
+                    applyColorFilter = false,
+                )
+                val imageBitmap = rendered.asImageBitmap()
+                val previousRendered = activeRenderedBitmap
+                activeRenderedBitmap = rendered
+                activeRenderedImageBitmap = imageBitmap
+                renderedGeometryKey = geometryKey
+                renderedEffectsKey = null
+                activeEffectImageBitmap = null
+                geometryBitmap = rendered
+                geometryImageBitmap = imageBitmap
+                if (previousRendered != null &&
+                    previousRendered !== rendered &&
+                    previousRendered !== base &&
+                    !previousRendered.isRecycled
+                ) {
+                    previousRendered.recycle()
+                }
+            }
+
+            if (!needsPixelEffects || effectsKey == null) {
+                _uiState.update {
+                    it.copy(
+                        previewBitmap = geometryImageBitmap,
+                        previewWidth = geometryBitmap.width,
+                        previewHeight = geometryBitmap.height,
+                    )
+                }
+                return@launch
+            }
+
+            // Double-buffer pixel-effect preview bitmap so scrubbing never allocates or flickers.
+            val (targetBitmap, targetImageBitmap) = obtainIdleEffectBuffer(
+                width = geometryBitmap.width,
+                height = geometryBitmap.height,
             )
-            val imageBitmap = rendered.asImageBitmap()
-            val previousRendered = activeRenderedBitmap
-            activeRenderedBitmap = rendered
-            activeRenderedImageBitmap = imageBitmap
-            renderedGeometryKey = geometryKey
+            photoEngine.renderPixelEffectsInto(
+                sourceBitmap = geometryBitmap,
+                targetBitmap = targetBitmap,
+                state = stateToRender,
+            )
+            renderedEffectsKey = effectsKey
+            activeEffectImageBitmap = targetImageBitmap
+            useEffectSlotA = !useEffectSlotA
             _uiState.update {
                 it.copy(
-                    previewBitmap = imageBitmap,
-                    previewWidth = rendered.width,
-                    previewHeight = rendered.height,
+                    previewBitmap = targetImageBitmap,
+                    previewWidth = targetBitmap.width,
+                    previewHeight = targetBitmap.height,
                 )
             }
-            if (previousRendered != null &&
-                previousRendered !== rendered &&
-                previousRendered !== base &&
-                !previousRendered.isRecycled
-            ) {
-                previousRendered.recycle()
-            }
         }
+    }
+
+    private fun obtainIdleEffectBuffer(width: Int, height: Int): Pair<Bitmap, ImageBitmap> {
+        val currentBitmap = if (useEffectSlotA) effectBufferA else effectBufferB
+        val currentImage = if (useEffectSlotA) effectImageA else effectImageB
+        if (currentBitmap != null &&
+            !currentBitmap.isRecycled &&
+            currentBitmap.width == width &&
+            currentBitmap.height == height &&
+            currentImage != null
+        ) {
+            return currentBitmap to currentImage
+        }
+        currentBitmap?.let { if (!it.isRecycled) it.recycle() }
+        val fresh = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val freshImage = fresh.asImageBitmap()
+        if (useEffectSlotA) {
+            effectBufferA = fresh
+            effectImageA = freshImage
+        } else {
+            effectBufferB = fresh
+            effectImageB = freshImage
+        }
+        return fresh to freshImage
     }
 
     private fun preferredMaxPreviewDimension(): Int {
@@ -1020,8 +1234,16 @@ class PhotoEditorViewModel(
     override fun onCleared() {
         super.onCleared()
         renderJob?.cancel()
+        effectBufferA?.let { if (!it.isRecycled) it.recycle() }
+        effectBufferB?.let { if (!it.isRecycled) it.recycle() }
         activeRenderedBitmap?.let { if (it !== basePreviewBitmap && !it.isRecycled) it.recycle() }
         basePreviewBitmap?.let { if (!it.isRecycled) it.recycle() }
+        effectBufferA = null
+        effectImageA = null
+        effectBufferB = null
+        effectImageB = null
+        activeEffectImageBitmap = null
+        renderedEffectsKey = null
         activeRenderedBitmap = null
         activeRenderedImageBitmap = null
         basePreviewBitmap = null

@@ -51,6 +51,16 @@
     <string name="photo_reset_saturation">Reset saturation</string>
     <string name="photo_reset_vibrance">Reset vibrance</string>
     <string name="photo_reset_color_grading">Reset all color grading</string>
+    <string name="photo_reset_highlights">Reset highlights</string>
+    <string name="photo_reset_shadows">Reset shadows</string>
+    <string name="photo_reset_highlights_shadows">Reset highlights and shadows</string>
+    <string name="photo_reset_sharpness">Reset sharpness</string>
+    <string name="photo_reset_clarity">Reset clarity</string>
+    <string name="photo_reset_sharpness_clarity">Reset sharpness and clarity</string>
+    <string name="photo_reset_vignette">Reset vignette</string>
+    <string name="photo_reset_vignette_intensity">Reset vignette intensity</string>
+    <string name="photo_reset_vignette_size">Reset vignette size</string>
+    <string name="photo_reset_vignette_softness">Reset vignette softness</string>
     <string name="photo_flip_horizontal">Flip horizontal</string>
     <string name="photo_flip_vertical">Flip vertical</string>
     <string name="photo_save">Save project</string>

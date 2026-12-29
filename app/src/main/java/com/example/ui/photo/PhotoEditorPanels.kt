@@ -68,6 +68,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
@@ -89,6 +90,7 @@ import com.example.domain.model.PhotoEditState
 import com.example.domain.model.PhotoExportFormat
 import com.example.domain.model.PhotoFilterPreset
 import com.example.domain.photo.PhotoColorMath
+import com.example.domain.photo.PhotoPixelEffects
 import com.example.ui.components.StudioBadge
 import com.example.ui.theme.LocalStudioColors
 import kotlin.math.abs
@@ -285,6 +287,33 @@ internal fun PhotoPreviewStage(
                                     .fillMaxSize()
                                     .testTag("photo_preview_image"),
                             )
+
+                            if (!state.isPreviewingOriginal && editState.hasActiveVignette) {
+                                Canvas(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .testTag("photo_vignette_overlay"),
+                                ) {
+                                    val params = PhotoPixelEffects.computeVignetteParams(
+                                        width = size.width,
+                                        height = size.height,
+                                        intensity = editState.vignetteIntensity,
+                                        size = editState.vignetteSize,
+                                        softness = editState.vignetteSoftness,
+                                    ) ?: return@Canvas
+                                    val baseColor = if (params.isDark) Color.Black else Color.White
+                                    drawRect(
+                                        brush = Brush.radialGradient(
+                                            0f to Color.Transparent,
+                                            params.innerStop to Color.Transparent,
+                                            params.outerStop to baseColor.copy(alpha = params.alpha),
+                                            center = Offset(params.centerX, params.centerY),
+                                            radius = params.radius,
+                                        ),
+                                        size = size,
+                                    )
+                                }
+                            }
 
                             if (state.activeTab == PhotoToolTab.CROP && !state.isPreviewingOriginal) {
                                 InteractiveCropOverlay(
@@ -720,6 +749,23 @@ internal fun ColorAdjustmentsPanel(
     onTintLive: (Float) -> Unit,
     onResetTint: () -> Unit = {},
     onResetColorGrading: () -> Unit = {},
+    onHighlightsLive: (Float) -> Unit = {},
+    onResetHighlights: () -> Unit = {},
+    onShadowsLive: (Float) -> Unit = {},
+    onResetShadows: () -> Unit = {},
+    onResetHighlightsShadows: () -> Unit = {},
+    onSharpnessLive: (Float) -> Unit = {},
+    onResetSharpness: () -> Unit = {},
+    onClarityLive: (Float) -> Unit = {},
+    onResetClarity: () -> Unit = {},
+    onResetSharpnessClarity: () -> Unit = {},
+    onVignetteIntensityLive: (Float) -> Unit = {},
+    onResetVignetteIntensity: () -> Unit = {},
+    onVignetteSizeLive: (Float) -> Unit = {},
+    onResetVignetteSize: () -> Unit = {},
+    onVignetteSoftnessLive: (Float) -> Unit = {},
+    onResetVignetteSoftness: () -> Unit = {},
+    onResetVignette: () -> Unit = {},
     onCommitDraft: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -829,6 +875,160 @@ internal fun ColorAdjustmentsPanel(
             resetContentDescription = stringResource(R.string.photo_reset_vibrance),
             resetTestTag = "photo_reset_vibrance_button",
         )
+
+        // --- Highlights & Shadows ---
+        AdjustmentSectionHeader(
+            title = "Highlights & Shadows",
+            resetEnabled = editState.hasToneRecoveryAdjustments,
+            resetContentDescription = stringResource(R.string.photo_reset_highlights_shadows),
+            resetTestTag = "photo_reset_highlights_shadows_button",
+            onReset = onResetHighlightsShadows,
+        )
+        AdjustmentSliderRow(
+            label = "Highlights",
+            valueText = "${(editState.highlights * 100f).roundToInt()}",
+            value = editState.highlights,
+            valueRange = -1f..1f,
+            onValueChange = onHighlightsLive,
+            onValueChangeFinished = onCommitDraft,
+            testTag = "photo_slider_highlights",
+            onReset = onResetHighlights,
+            isModified = abs(editState.highlights) > 0.005f,
+            resetContentDescription = stringResource(R.string.photo_reset_highlights),
+            resetTestTag = "photo_reset_highlights_button",
+        )
+        AdjustmentSliderRow(
+            label = "Shadows",
+            valueText = "${(editState.shadows * 100f).roundToInt()}",
+            value = editState.shadows,
+            valueRange = -1f..1f,
+            onValueChange = onShadowsLive,
+            onValueChangeFinished = onCommitDraft,
+            testTag = "photo_slider_shadows",
+            onReset = onResetShadows,
+            isModified = abs(editState.shadows) > 0.005f,
+            resetContentDescription = stringResource(R.string.photo_reset_shadows),
+            resetTestTag = "photo_reset_shadows_button",
+        )
+
+        // --- Sharpness & Clarity ---
+        AdjustmentSectionHeader(
+            title = "Sharpness & Clarity",
+            resetEnabled = editState.hasDetailAdjustments,
+            resetContentDescription = stringResource(R.string.photo_reset_sharpness_clarity),
+            resetTestTag = "photo_reset_sharpness_clarity_button",
+            onReset = onResetSharpnessClarity,
+        )
+        AdjustmentSliderRow(
+            label = "Sharpness",
+            valueText = "${(editState.sharpness * 100f).roundToInt()}",
+            value = editState.sharpness,
+            valueRange = 0f..1f,
+            onValueChange = onSharpnessLive,
+            onValueChangeFinished = onCommitDraft,
+            testTag = "photo_slider_sharpness",
+            onReset = onResetSharpness,
+            isModified = abs(editState.sharpness) > 0.005f,
+            resetContentDescription = stringResource(R.string.photo_reset_sharpness),
+            resetTestTag = "photo_reset_sharpness_button",
+        )
+        AdjustmentSliderRow(
+            label = "Clarity",
+            valueText = "${(editState.clarity * 100f).roundToInt()}",
+            value = editState.clarity,
+            valueRange = -1f..1f,
+            onValueChange = onClarityLive,
+            onValueChangeFinished = onCommitDraft,
+            testTag = "photo_slider_clarity",
+            onReset = onResetClarity,
+            isModified = abs(editState.clarity) > 0.005f,
+            resetContentDescription = stringResource(R.string.photo_reset_clarity),
+            resetTestTag = "photo_reset_clarity_button",
+        )
+
+        // --- Vignette ---
+        AdjustmentSectionHeader(
+            title = "Vignette",
+            resetEnabled = editState.hasVignetteAdjustments,
+            resetContentDescription = stringResource(R.string.photo_reset_vignette),
+            resetTestTag = "photo_reset_vignette_button",
+            onReset = onResetVignette,
+        )
+        AdjustmentSliderRow(
+            label = "Intensity",
+            valueText = "${(editState.vignetteIntensity * 100f).roundToInt()}",
+            value = editState.vignetteIntensity,
+            valueRange = -1f..1f,
+            onValueChange = onVignetteIntensityLive,
+            onValueChangeFinished = onCommitDraft,
+            testTag = "photo_slider_vignette_intensity",
+            onReset = onResetVignetteIntensity,
+            isModified = abs(editState.vignetteIntensity) > 0.005f,
+            resetContentDescription = stringResource(R.string.photo_reset_vignette_intensity),
+            resetTestTag = "photo_reset_vignette_intensity_button",
+        )
+        AdjustmentSliderRow(
+            label = "Size",
+            valueText = "${(editState.vignetteSize * 100f).roundToInt()}%",
+            value = editState.vignetteSize,
+            valueRange = 0f..1f,
+            onValueChange = onVignetteSizeLive,
+            onValueChangeFinished = onCommitDraft,
+            testTag = "photo_slider_vignette_size",
+            onReset = onResetVignetteSize,
+            isModified = abs(editState.vignetteSize - 0.5f) > 0.005f,
+            resetContentDescription = stringResource(R.string.photo_reset_vignette_size),
+            resetTestTag = "photo_reset_vignette_size_button",
+        )
+        AdjustmentSliderRow(
+            label = "Softness",
+            valueText = "${(editState.vignetteSoftness * 100f).roundToInt()}%",
+            value = editState.vignetteSoftness,
+            valueRange = 0.05f..1f,
+            onValueChange = onVignetteSoftnessLive,
+            onValueChangeFinished = onCommitDraft,
+            testTag = "photo_slider_vignette_softness",
+            onReset = onResetVignetteSoftness,
+            isModified = abs(editState.vignetteSoftness - 0.6f) > 0.005f,
+            resetContentDescription = stringResource(R.string.photo_reset_vignette_softness),
+            resetTestTag = "photo_reset_vignette_softness_button",
+        )
+    }
+}
+
+@Composable
+private fun AdjustmentSectionHeader(
+    title: String,
+    resetEnabled: Boolean,
+    resetContentDescription: String,
+    resetTestTag: String,
+    onReset: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            color = LocalStudioColors.current.photoAccent,
+        )
+        TextButton(
+            onClick = onReset,
+            enabled = resetEnabled,
+            modifier = Modifier.testTag(resetTestTag),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.RestartAlt,
+                contentDescription = resetContentDescription,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.size(4.dp))
+            Text("Reset")
+        }
     }
 }
 

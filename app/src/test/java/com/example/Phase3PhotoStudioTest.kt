@@ -271,6 +271,122 @@ class Phase3PhotoStudioTest {
     }
 
     @Test
+    fun `highlights and shadows recover bright and dark pixels accurately`() {
+        val recoverHighlightsLut = com.example.domain.photo.PhotoPixelEffects.buildToneDeltaLut(
+            highlights = -1f,
+            shadows = 0f,
+        )
+        assertTrue("Negative highlights must darken bright pixels", recoverHighlightsLut[220] < -15f)
+        assertTrue("Highlights adjustment should barely affect deep shadows", kotlin.math.abs(recoverHighlightsLut[15]) < 3f)
+
+        val liftShadowsLut = com.example.domain.photo.PhotoPixelEffects.buildToneDeltaLut(
+            highlights = 0f,
+            shadows = 1f,
+        )
+        assertTrue("Positive shadows must brighten dark pixels", liftShadowsLut[35] > 15f)
+        assertTrue("Shadows adjustment should barely affect bright highlights", kotlin.math.abs(liftShadowsLut[240]) < 3f)
+
+        val w = 4
+        val h = 1
+        val darkGray = (0xFF shl 24) or (40 shl 16) or (40 shl 8) or 40
+        val brightGray = (0xFF shl 24) or (215 shl 16) or (215 shl 8) or 215
+        val pixels = intArrayOf(darkGray, darkGray, brightGray, brightGray)
+        com.example.domain.photo.PhotoPixelEffects.applyEffectsToPixels(
+            pixels = pixels,
+            width = w,
+            height = h,
+            state = PhotoEditState(highlights = -0.8f, shadows = 0.8f),
+        )
+        val newDarkR = (pixels[0] ushr 16) and 0xFF
+        val newBrightR = (pixels[2] ushr 16) and 0xFF
+        assertTrue("Shadows should lift dark gray ($newDarkR > 40)", newDarkR > 40)
+        assertTrue("Highlights should recover bright gray ($newBrightR < 215)", newBrightR < 215)
+    }
+
+    @Test
+    fun `sharpness enhances edges and clarity boosts local midtone contrast without altering neutral images`() {
+        val w = 16
+        val h = 16
+        val original = IntArray(w * h) { idx ->
+            val x = idx % w
+            val v = if (x < 8) 90 else 160
+            (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+        }
+
+        // Default state leaves pixels identical
+        val unchanged = original.copyOf()
+        com.example.domain.photo.PhotoPixelEffects.applyEffectsToPixels(unchanged, w, h, PhotoEditState())
+        assertTrue(original.contentEquals(unchanged))
+
+        // Sharpness boosts edge contrast along x = 7 vs x = 8
+        val sharpened = original.copyOf()
+        com.example.domain.photo.PhotoPixelEffects.applyEffectsToPixels(sharpened, w, h, PhotoEditState(sharpness = 0.8f))
+        val sharpDiff = ((sharpened[4 * w + 8] ushr 16) and 0xFF) - ((sharpened[4 * w + 7] ushr 16) and 0xFF)
+        assertTrue("Sharpness should widen edge step ($sharpDiff > 70)", sharpDiff > 70)
+
+        // Clarity boosts local midtone contrast across the boundary
+        val clarified = original.copyOf()
+        com.example.domain.photo.PhotoPixelEffects.applyEffectsToPixels(clarified, w, h, PhotoEditState(clarity = 0.8f))
+        val clarityDiff = ((clarified[4 * w + 8] ushr 16) and 0xFF) - ((clarified[4 * w + 7] ushr 16) and 0xFF)
+        assertTrue("Clarity should widen midtone local contrast ($clarityDiff > 70)", clarityDiff > 70)
+    }
+
+    @Test
+    fun `vignette geometry stays valid and new fields round trip with backward compatibility`() {
+        assertNull(
+            com.example.domain.photo.PhotoPixelEffects.computeVignetteParams(1000f, 800f, 0f, 0.5f, 0.6f)
+        )
+        val darkVignette = com.example.domain.photo.PhotoPixelEffects.computeVignetteParams(
+            width = 1000f,
+            height = 800f,
+            intensity = 0.7f,
+            size = 0.4f,
+            softness = 0.6f,
+        )
+        assertNotNull(darkVignette)
+        assertTrue(darkVignette!!.isDark)
+        assertTrue(darkVignette.innerStop in 0f..darkVignette.outerStop)
+        assertTrue(darkVignette.outerStop <= 1f)
+        assertTrue(darkVignette.alpha > 0.5f)
+
+        val lightVignette = com.example.domain.photo.PhotoPixelEffects.computeVignetteParams(
+            width = 1000f,
+            height = 800f,
+            intensity = -0.5f,
+            size = 0.5f,
+            softness = 0.5f,
+        )
+        assertNotNull(lightVignette)
+        assertFalse(lightVignette!!.isDark)
+
+        val edited = PhotoEditState(
+            highlights = -0.3f,
+            shadows = 0.45f,
+            sharpness = 0.55f,
+            clarity = 0.35f,
+            vignetteIntensity = 0.6f,
+            vignetteSize = 0.45f,
+            vignetteSoftness = 0.75f,
+        )
+        assertTrue(edited.hasVisualAdjustments)
+        assertTrue(edited.hasPixelEffects)
+        assertTrue(edited.hasActiveVignette)
+
+        val decoded = json.decodeFromString<PhotoEditState>(json.encodeToString(edited))
+        assertEquals(edited, decoded)
+
+        // Old JSON missing new fields still decodes cleanly with neutral defaults
+        val legacyState = json.decodeFromString<PhotoEditState>("""{"brightness":0.2,"contrast":1.1}""")
+        assertEquals(0f, legacyState.highlights, 0.001f)
+        assertEquals(0f, legacyState.shadows, 0.001f)
+        assertEquals(0f, legacyState.sharpness, 0.001f)
+        assertEquals(0f, legacyState.clarity, 0.001f)
+        assertEquals(0f, legacyState.vignetteIntensity, 0.001f)
+        assertEquals(0.5f, legacyState.vignetteSize, 0.001f)
+        assertEquals(0.6f, legacyState.vignetteSoftness, 0.001f)
+    }
+
+    @Test
     fun `editing history supports reliable undo redo reset and clears redo on new edit`() {
         val initial = PhotoEditState(
             sourceAssetId = "asset-99",

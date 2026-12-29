@@ -81,14 +81,49 @@ data class PhotoEditState(
     val vibrance: Float = 0f,
     val warmth: Float = 0f,
     val tint: Float = 0f,
+    val highlights: Float = 0f,
+    val shadows: Float = 0f,
+    val sharpness: Float = 0f,
+    val clarity: Float = 0f,
+    val vignetteIntensity: Float = 0f,
+    val vignetteSize: Float = 0.5f,
+    val vignetteSoftness: Float = 0.6f,
     val filter: PhotoFilterPreset = PhotoFilterPreset.NONE,
     val filterStrength: Float = 1f,
 ) {
+    val hasColorMatrixAdjustments: Boolean
+        get() = kotlin.math.abs(brightness) > 0.001f ||
+            kotlin.math.abs(contrast - 1f) > 0.001f ||
+            kotlin.math.abs(saturation - 1f) > 0.001f ||
+            kotlin.math.abs(vibrance) > 0.001f ||
+            kotlin.math.abs(warmth) > 0.001f ||
+            kotlin.math.abs(tint) > 0.001f ||
+            (filter != PhotoFilterPreset.NONE && filterStrength > 0.001f)
+
     val hasColorGradingAdjustments: Boolean
         get() = kotlin.math.abs(warmth) > 0.005f ||
             kotlin.math.abs(tint) > 0.005f ||
             kotlin.math.abs(saturation - 1f) > 0.005f ||
             kotlin.math.abs(vibrance) > 0.005f
+
+    val hasToneRecoveryAdjustments: Boolean
+        get() = kotlin.math.abs(highlights) > 0.005f ||
+            kotlin.math.abs(shadows) > 0.005f
+
+    val hasDetailAdjustments: Boolean
+        get() = kotlin.math.abs(sharpness) > 0.005f ||
+            kotlin.math.abs(clarity) > 0.005f
+
+    val hasPixelEffects: Boolean
+        get() = hasToneRecoveryAdjustments || hasDetailAdjustments
+
+    val hasActiveVignette: Boolean
+        get() = kotlin.math.abs(vignetteIntensity) > 0.005f
+
+    val hasVignetteAdjustments: Boolean
+        get() = hasActiveVignette ||
+            kotlin.math.abs(vignetteSize - 0.5f) > 0.005f ||
+            kotlin.math.abs(vignetteSoftness - 0.6f) > 0.005f
 
     val hasVisualAdjustments: Boolean
         get() = !cropRect.isFullFrame ||
@@ -101,6 +136,8 @@ data class PhotoEditState(
             kotlin.math.abs(brightness) > 0.005f ||
             kotlin.math.abs(contrast - 1f) > 0.005f ||
             hasColorGradingAdjustments ||
+            hasPixelEffects ||
+            hasActiveVignette ||
             (filter != PhotoFilterPreset.NONE && filterStrength > 0.005f)
 
     fun resetEditsPreservingSource(): PhotoEditState = PhotoEditState(
