@@ -19,6 +19,7 @@ import android.os.StatFs
 import android.provider.MediaStore
 import com.example.domain.model.PhotoEditState
 import com.example.domain.model.PhotoExportFormat
+import com.example.domain.model.PhotoWatermarkType
 import com.example.domain.photo.PhotoColorMath
 import com.example.domain.photo.PhotoPixelEffects
 import kotlinx.coroutines.Dispatchers
@@ -515,6 +516,15 @@ class PhotoProcessingEngine(
             val upright = applyExifOrientation(decoded, exifOrientation)
             if (upright !== decoded) decoded.recycle()
 
+            val watermarkLogo = if (state.watermark.type == PhotoWatermarkType.IMAGE && !state.watermark.imageUri.isNullOrBlank()) {
+                when (val wmRes = loadSingleSourcePreview(state.watermark.imageUri, 1024)) {
+                    is PhotoDecodeResult.Success -> wmRes.previewBitmap
+                    else -> null
+                }
+            } else {
+                null
+            }
+
             onProgress(0.45f, "Applying crop, transform & color adjustments...")
             val rendered = try {
                 renderBitmapSinglePass(
@@ -522,8 +532,10 @@ class PhotoProcessingEngine(
                     state = state,
                     outputWidth = cappedOut.first,
                     outputHeight = cappedOut.second,
+                    watermarkBitmap = watermarkLogo,
                 )
             } finally {
+                watermarkLogo?.recycle()
                 upright.recycle()
             }
             return Triple(rendered, cappedOut.first, cappedOut.second)
@@ -537,6 +549,7 @@ class PhotoProcessingEngine(
         outputWidth: Int,
         outputHeight: Int,
         applyColorFilter: Boolean = true,
+        watermarkBitmap: Bitmap? = null,
     ): Bitmap {
         val safeW = outputWidth.coerceIn(1, MAX_EXPORT_DIMENSION)
         val safeH = outputHeight.coerceIn(1, MAX_EXPORT_DIMENSION)
@@ -605,7 +618,13 @@ class PhotoProcessingEngine(
         }
 
         if (applyColorFilter && state.hasOverlays) {
-            PhotoOverlayRenderer.drawAllOverlays(canvas, safeW.toFloat(), safeH.toFloat(), state)
+            PhotoOverlayRenderer.drawAllOverlays(
+                canvas = canvas,
+                width = safeW.toFloat(),
+                height = safeH.toFloat(),
+                state = state,
+                watermarkBitmap = watermarkBitmap,
+            )
         }
         return output
     }

@@ -34,6 +34,7 @@ class StudioPreferencesRepository(
         val DARK_THEME = booleanPreferencesKey("dark_theme_enabled")
         val PROXY_EDITING = booleanPreferencesKey("proxy_editing_enabled")
         val AUTOSAVE = booleanPreferencesKey("autosave_enabled")
+        val SAVED_WATERMARK_JSON = stringPreferencesKey("saved_watermark_json")
     }
 
     val settingsFlow: Flow<StudioSettings> = context.studioDataStore.data
@@ -63,6 +64,24 @@ class StudioPreferencesRepository(
 
     suspend fun setProxyEditingEnabled(enabled: Boolean): Result<Unit> = safeEdit { prefs ->
         prefs[Keys.PROXY_EDITING] = enabled
+    }
+
+    val savedWatermarkJsonFlow: Flow<String?> = context.studioDataStore.data
+        .catch { exception ->
+            if (exception is IOException) {
+                emit(emptyPreferences())
+            } else {
+                throw exception
+            }
+        }
+        .map { prefs -> prefs[Keys.SAVED_WATERMARK_JSON] }
+
+    suspend fun setSavedWatermarkJson(json: String?): Result<Unit> = safeEdit { prefs ->
+        if (json.isNullOrBlank()) {
+            prefs.remove(Keys.SAVED_WATERMARK_JSON)
+        } else {
+            prefs[Keys.SAVED_WATERMARK_JSON] = json
+        }
     }
 
     suspend fun setAutosaveEnabled(enabled: Boolean): Result<Unit> = safeEdit { prefs ->

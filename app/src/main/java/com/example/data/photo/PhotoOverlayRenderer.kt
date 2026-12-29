@@ -1,15 +1,20 @@
 package com.example.data.photo
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import com.example.domain.model.PhotoBorderState
+import com.example.domain.model.PhotoBrushStroke
+import com.example.domain.model.PhotoCreativeDefaults
 import com.example.domain.model.PhotoEditState
 import com.example.domain.model.PhotoFontFamily
 import com.example.domain.model.PhotoFramePreset
@@ -20,8 +25,11 @@ import com.example.domain.model.PhotoShapeType
 import com.example.domain.model.PhotoStickerPreset
 import com.example.domain.model.PhotoTextAlign
 import com.example.domain.model.PhotoTextOverlay
+import com.example.domain.model.PhotoWatermarkState
+import com.example.domain.model.PhotoWatermarkType
 import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -36,16 +44,199 @@ object PhotoOverlayRenderer {
         width: Float,
         height: Float,
         state: PhotoEditState,
+        watermarkBitmap: Bitmap? = null,
+        activeBrushStroke: PhotoBrushStroke? = null,
     ) {
         if (width <= 0f || height <= 0f) return
+        if (state.drawingStrokes.isNotEmpty() || activeBrushStroke != null) {
+            val allStrokes = if (activeBrushStroke != null) {
+                state.drawingStrokes + activeBrushStroke
+            } else {
+                state.drawingStrokes
+            }
+            drawBrushStrokes(canvas, width, height, allStrokes)
+        }
         state.graphicOverlays.forEach { overlay ->
             drawGraphicOverlay(canvas, width, height, overlay)
         }
         state.textOverlays.forEach { overlay ->
             drawTextOverlay(canvas, width, height, overlay)
         }
+        if (state.watermark.isActive) {
+            drawWatermark(canvas, width, height, state.watermark, watermarkBitmap)
+        }
         if (state.border.isActive) {
             drawBorderAndFrame(canvas, width, height, state.border)
+        }
+    }
+
+    /**
+     * Draws freehand brush strokes using normalized coordinates. Uses an isolated layer only
+     * when at least one stroke is an eraser so erasing never punches holes through the photo.
+     */
+    fun drawBrushStrokes(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        strokes: List<PhotoBrushStroke>,
+    ) {
+        if (strokes.isEmpty() || width <= 0f || height <= 0f) return
+        val hasEraser = strokes.any { it.isEraser }
+        val saveCount = if (hasEraser) {
+            canvas.saveLayer(0f, 0f, width, height, null)
+        } else {
+            canvas.save()
+        }
+        val shortSide = min(width, height)
+        val eraserMode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val path = Path()
+
+        strokes.forEach { stroke ->
+            if (stroke.points.isEmpty()) return@forEach
+            val strokePx = (shortSide * stroke.sizeFraction.coerceIn(
+                PhotoCreativeDefaults.MIN_BRUSH_SIZE,
+                PhotoCreativeDefaults.MAX_BRUSH_SIZE,
+            )).coerceAtLeast(2f)
+            paint.strokeWidth = strokePx
+            if (stroke.isEraser) {
+                paint.xfermode = eraserMode
+                paint.color = Color.TRANSPARENT
+                paint.alpha = 255
+            } else {
+                paint.xfermode = null
+                paint.color = stroke.colorArgb.toInt()
+                paint.alpha = (stroke.opacity.coerceIn(0.05f, 1f) * 255f).roundToInt().coerceIn(1, 255)
+            }
+
+            if (stroke.points.size == 1) {
+                val pt = stroke.points.first()
+                canvas.drawPoint(pt.x * width, pt.y * height, paint)
+            } else {
+                path.reset()
+                val first = stroke.points.first()
+                path.moveTo(first.x * width, first.y * height)
+                for (i in 1 until stroke.points.size) {
+                    val prev = stroke.points[i - 1]
+                    val curr = stroke.points[i]
+                    val midX = ((prev.x + curr.x) * 0.5f) * width
+                    val midY = ((prev.y + curr.y) * 0.5f) * height
+                    path.quadTo(prev.x * width, prev.y * height, midX, midY)
+                }
+                val last = stroke.points.last()
+                path.lineTo(last.x * width, last.y * height)
+                canvas.drawPath(path, paint)
+            }
+        }
+        paint.xfermode = null
+        canvas.restoreToCount(saveCount)
+    }
+
+    /**
+     * Draws a text or image watermark onto any target Canvas (individual photos and collages).
+     */
+    fun drawWatermark(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        watermark: PhotoWatermarkState,
+        watermarkBitmap: Bitmap? = null,
+    ) {
+        if (!watermark.isActive || width <= 0f || height <= 0f) return
+        val alphaInt = (watermark.opacity.coerceIn(0.05f, 1f) * 255f).roundToInt().coerceIn(1, 255)
+
+        when (watermark.type) {
+            PhotoWatermarkType.NONE -> Unit
+            PhotoWatermarkType.TEXT -> {
+                val content = watermark.text.ifBlank { return }
+                val textSizePx = (min(width, height) * watermark.sizeFraction.coerceIn(
+                    PhotoCreativeDefaults.MIN_WATERMARK_SIZE,
+                    PhotoCreativeDefaults.MAX_WATERMARK_SIZE,
+                ) * 0.34f).coerceAtLeast(10f)
+                val baseColor = watermark.colorArgb.toInt()
+                val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                    textSize = textSizePx
+                    typeface = resolveTypeface(watermark.fontFamily, bold = true, italic = false)
+                    color = Color.argb(
+                        alphaInt,
+                        Color.red(baseColor),
+                        Color.green(baseColor),
+                        Color.blue(baseColor),
+                    )
+                    setShadowLayer(
+                        (textSizePx * 0.14f).coerceAtLeast(1f),
+                        1f,
+                        1f,
+                        Color.argb((alphaInt * 0.55f).roundToInt(), 0, 0, 0),
+                    )
+                }
+                val maxWrapW = (width * 0.85f).toInt().coerceAtLeast(24)
+                val align = when (watermark.alignment) {
+                    PhotoTextAlign.LEFT -> Layout.Alignment.ALIGN_NORMAL
+                    PhotoTextAlign.CENTER -> Layout.Alignment.ALIGN_CENTER
+                    PhotoTextAlign.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
+                }
+                val measure = StaticLayout.Builder
+                    .obtain(content, 0, content.length, paint, maxWrapW)
+                    .setAlignment(align)
+                    .setIncludePad(false)
+                    .build()
+                var maxLineW = 0f
+                for (i in 0 until measure.lineCount) maxLineW = maxOf(maxLineW, measure.getLineWidth(i))
+                val boxW = (maxLineW + textSizePx * 0.2f).toInt().coerceIn(8, maxWrapW)
+                val layout = StaticLayout.Builder
+                    .obtain(content, 0, content.length, paint, boxW)
+                    .setAlignment(align)
+                    .setIncludePad(false)
+                    .build()
+                val boxH = layout.height.toFloat().coerceAtLeast(textSizePx)
+                val (cx, cy) = PhotoCreativeDefaults.computeWatermarkCenter(
+                    width = width,
+                    height = height,
+                    boxW = boxW.toFloat(),
+                    boxH = boxH,
+                    watermark = watermark,
+                )
+                canvas.save()
+                canvas.translate(cx, cy)
+                if (kotlin.math.abs(watermark.rotationDegrees) > 0.1f) {
+                    canvas.rotate(watermark.rotationDegrees)
+                }
+                canvas.translate(-boxW / 2f, -boxH / 2f)
+                layout.draw(canvas)
+                canvas.restore()
+            }
+            PhotoWatermarkType.IMAGE -> {
+                val bmp = watermarkBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 } ?: return
+                val targetW = (min(width, height) * watermark.sizeFraction.coerceIn(
+                    PhotoCreativeDefaults.MIN_WATERMARK_SIZE,
+                    PhotoCreativeDefaults.MAX_WATERMARK_SIZE,
+                )).coerceAtLeast(12f)
+                val aspect = bmp.height.toFloat() / bmp.width.toFloat()
+                val targetH = (targetW * aspect).coerceAtLeast(12f)
+                val (cx, cy) = PhotoCreativeDefaults.computeWatermarkCenter(
+                    width = width,
+                    height = height,
+                    boxW = targetW,
+                    boxH = targetH,
+                    watermark = watermark,
+                )
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                    alpha = alphaInt
+                }
+                canvas.save()
+                canvas.translate(cx, cy)
+                if (kotlin.math.abs(watermark.rotationDegrees) > 0.1f) {
+                    canvas.rotate(watermark.rotationDegrees)
+                }
+                val dst = RectF(-targetW / 2f, -targetH / 2f, targetW / 2f, targetH / 2f)
+                canvas.drawBitmap(bmp, null, dst, paint)
+                canvas.restore()
+            }
         }
     }
 

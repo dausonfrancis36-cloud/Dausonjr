@@ -1,5 +1,6 @@
 package com.example.ui.photo
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -67,7 +68,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.photo.PhotoOverlayRenderer
+import com.example.domain.model.NormalizedStrokePoint
 import com.example.domain.model.PhotoBorderState
+import com.example.domain.model.PhotoBrushStroke
+import com.example.domain.model.PhotoCreativeDefaults
 import com.example.domain.model.PhotoEditState
 import com.example.domain.model.PhotoFontFamily
 import com.example.domain.model.PhotoFramePreset
@@ -86,11 +90,12 @@ import kotlin.math.roundToInt
 private sealed interface DragTarget {
     data class TextTarget(val id: String) : DragTarget
     data class GraphicTarget(val id: String) : DragTarget
+    data object WatermarkTarget : DragTarget
 }
 
 /**
- * Live GPU-accelerated overlay layer drawing stickers, shapes, text, and borders/frames using
- * the exact same native Canvas renderer as full-resolution export.
+ * Live GPU-accelerated overlay layer drawing brush strokes, stickers, shapes, text,
+ * watermarks, and borders/frames using the exact same native Canvas renderer as export.
  */
 @Composable
 internal fun PhotoOverlaysLayer(
@@ -103,121 +108,217 @@ internal fun PhotoOverlaysLayer(
     onMoveTextLive: (String, Float, Float) -> Unit,
     onMoveGraphicLive: (String, Float, Float) -> Unit,
     onCommitDraft: () -> Unit,
+    watermarkRawBitmap: Bitmap? = null,
+    watermarkPreviewRevision: Int = 0,
+    brushColorArgb: Long = 0xFFEF4444L,
+    brushSizeFraction: Float = 0.015f,
+    brushOpacity: Float = 1f,
+    brushIsEraser: Boolean = false,
+    onCommitBrushStroke: (PhotoBrushStroke) -> Unit = {},
+    onMoveWatermarkLive: (Float, Float) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
-    val interactive = activeTab == PhotoToolTab.TEXT || activeTab == PhotoToolTab.STICKERS
+    val interactive = activeTab == PhotoToolTab.TEXT ||
+        activeTab == PhotoToolTab.STICKERS ||
+        activeTab == PhotoToolTab.DRAW ||
+        activeTab == PhotoToolTab.WATERMARK
     val latestState by rememberUpdatedState(editState)
     val latestTab by rememberUpdatedState(activeTab)
     val latestSelectedTextId by rememberUpdatedState(selectedTextId)
     val latestSelectedGraphicId by rememberUpdatedState(selectedGraphicId)
+    val latestBrushColor by rememberUpdatedState(brushColorArgb)
+    val latestBrushSize by rememberUpdatedState(brushSizeFraction)
+    val latestBrushOpacity by rememberUpdatedState(brushOpacity)
+    val latestBrushEraser by rememberUpdatedState(brushIsEraser)
+    val latestOnCommitStroke by rememberUpdatedState(onCommitBrushStroke)
+    val latestOnMoveWatermark by rememberUpdatedState(onMoveWatermarkLive)
     val accentColor = LocalStudioColors.current.photoAccent
     var dragTarget by remember { mutableStateOf<DragTarget?>(null) }
+    var activeBrushStroke by remember { mutableStateOf<PhotoBrushStroke?>(null) }
 
-    val gestureModifier = if (interactive) {
-        modifier
-            .pointerInput(Unit) {
-                detectTapGestures { tap ->
-                    val w = size.width.toFloat().coerceAtLeast(1f)
-                    val h = size.height.toFloat().coerceAtLeast(1f)
-                    val nx = tap.x / w
-                    val ny = tap.y / h
-                    when (latestTab) {
-                        PhotoToolTab.TEXT -> {
-                            val hit = latestState.textOverlays.lastOrNull {
-                                hypot(nx - it.x, ny - it.y) <= 0.16f
-                            }
-                            onSelectText(hit?.id)
-                        }
-                        PhotoToolTab.STICKERS -> {
-                            val hit = latestState.graphicOverlays.lastOrNull {
-                                hypot(nx - it.x, ny - it.y) <= (it.sizeFraction * 0.7f).coerceAtLeast(0.11f)
-                            }
-                            onSelectGraphic(hit?.id)
-                        }
-                        else -> Unit
-                    }
-                }
-            }
-            .pointerInput(Unit) {
-                detectDragGestures(
-                    onDragStart = { start ->
+    val gestureModifier = when {
+        activeTab == PhotoToolTab.DRAW -> {
+            modifier
+                .pointerInput(Unit) {
+                    detectTapGestures { tap ->
                         val w = size.width.toFloat().coerceAtLeast(1f)
                         val h = size.height.toFloat().coerceAtLeast(1f)
-                        val nx = start.x / w
-                        val ny = start.y / h
-                        dragTarget = when (latestTab) {
+                        val pt = NormalizedStrokePoint(
+                            x = (tap.x / w).coerceIn(0f, 1f),
+                            y = (tap.y / h).coerceIn(0f, 1f),
+                        )
+                        latestOnCommitStroke(
+                            PhotoBrushStroke(
+                                id = "stk_${System.nanoTime()}",
+                                points = listOf(pt),
+                                colorArgb = latestBrushColor,
+                                sizeFraction = latestBrushSize,
+                                opacity = latestBrushOpacity,
+                                isEraser = latestBrushEraser,
+                            )
+                        )
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDragStart = { start ->
+                            val w = size.width.toFloat().coerceAtLeast(1f)
+                            val h = size.height.toFloat().coerceAtLeast(1f)
+                            val pt = NormalizedStrokePoint(
+                                x = (start.x / w).coerceIn(0f, 1f),
+                                y = (start.y / h).coerceIn(0f, 1f),
+                            )
+                            activeBrushStroke = PhotoBrushStroke(
+                                id = "str_${System.nanoTime()}",
+                                points = listOf(pt),
+                                colorArgb = latestBrushColor,
+                                sizeFraction = latestBrushSize,
+                                opacity = latestBrushOpacity,
+                                isEraser = latestBrushEraser,
+                            )
+                        },
+                        onDragEnd = {
+                            activeBrushStroke?.let { finished ->
+                                activeBrushStroke = null
+                                latestOnCommitStroke(finished)
+                            }
+                        },
+                        onDragCancel = {
+                            activeBrushStroke = null
+                        },
+                        onDrag = { change, _ ->
+                            val current = activeBrushStroke ?: return@detectDragGestures
+                            change.consume()
+                            val w = size.width.toFloat().coerceAtLeast(1f)
+                            val h = size.height.toFloat().coerceAtLeast(1f)
+                            val pt = NormalizedStrokePoint(
+                                x = (change.position.x / w).coerceIn(0f, 1f),
+                                y = (change.position.y / h).coerceIn(0f, 1f),
+                            )
+                            activeBrushStroke = current.copy(points = current.points + pt)
+                        },
+                    )
+                }
+        }
+        interactive -> {
+            modifier
+                .pointerInput(Unit) {
+                    detectTapGestures { tap ->
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val h = size.height.toFloat().coerceAtLeast(1f)
+                        val nx = tap.x / w
+                        val ny = tap.y / h
+                        when (latestTab) {
                             PhotoToolTab.TEXT -> {
                                 val hit = latestState.textOverlays.lastOrNull {
-                                    hypot(nx - it.x, ny - it.y) <= 0.18f
-                                } ?: latestSelectedTextId?.let { id ->
-                                    latestState.textOverlays.firstOrNull { it.id == id }
+                                    hypot(nx - it.x, ny - it.y) <= 0.16f
                                 }
-                                hit?.let {
-                                    onSelectText(it.id)
-                                    DragTarget.TextTarget(it.id)
-                                }
+                                onSelectText(hit?.id)
                             }
                             PhotoToolTab.STICKERS -> {
                                 val hit = latestState.graphicOverlays.lastOrNull {
-                                    hypot(nx - it.x, ny - it.y) <= (it.sizeFraction * 0.75f).coerceAtLeast(0.12f)
-                                } ?: latestSelectedGraphicId?.let { id ->
-                                    latestState.graphicOverlays.firstOrNull { it.id == id }
+                                    hypot(nx - it.x, ny - it.y) <= (it.sizeFraction * 0.7f).coerceAtLeast(0.11f)
                                 }
-                                hit?.let {
-                                    onSelectGraphic(it.id)
-                                    DragTarget.GraphicTarget(it.id)
+                                onSelectGraphic(hit?.id)
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDragStart = { start ->
+                            val w = size.width.toFloat().coerceAtLeast(1f)
+                            val h = size.height.toFloat().coerceAtLeast(1f)
+                            val nx = start.x / w
+                            val ny = start.y / h
+                            dragTarget = when (latestTab) {
+                                PhotoToolTab.TEXT -> {
+                                    val hit = latestState.textOverlays.lastOrNull {
+                                        hypot(nx - it.x, ny - it.y) <= 0.18f
+                                    } ?: latestSelectedTextId?.let { id ->
+                                        latestState.textOverlays.firstOrNull { it.id == id }
+                                    }
+                                    hit?.let {
+                                        onSelectText(it.id)
+                                        DragTarget.TextTarget(it.id)
+                                    }
+                                }
+                                PhotoToolTab.STICKERS -> {
+                                    val hit = latestState.graphicOverlays.lastOrNull {
+                                        hypot(nx - it.x, ny - it.y) <= (it.sizeFraction * 0.75f).coerceAtLeast(0.12f)
+                                    } ?: latestSelectedGraphicId?.let { id ->
+                                        latestState.graphicOverlays.firstOrNull { it.id == id }
+                                    }
+                                    hit?.let {
+                                        onSelectGraphic(it.id)
+                                        DragTarget.GraphicTarget(it.id)
+                                    }
+                                }
+                                PhotoToolTab.WATERMARK -> {
+                                    if (latestState.watermark.isActive) DragTarget.WatermarkTarget else null
+                                }
+                                else -> null
+                            }
+                        },
+                        onDragEnd = {
+                            if (dragTarget != null) {
+                                dragTarget = null
+                                onCommitDraft()
+                            }
+                        },
+                        onDragCancel = {
+                            if (dragTarget != null) {
+                                dragTarget = null
+                                onCommitDraft()
+                            }
+                        },
+                        onDrag = { change, dragAmount ->
+                            val target = dragTarget ?: return@detectDragGestures
+                            change.consume()
+                            val w = size.width.toFloat().coerceAtLeast(1f)
+                            val h = size.height.toFloat().coerceAtLeast(1f)
+                            val dx = dragAmount.x / w
+                            val dy = dragAmount.y / h
+                            when (target) {
+                                is DragTarget.TextTarget -> {
+                                    val item = latestState.textOverlays.firstOrNull { it.id == target.id } ?: return@detectDragGestures
+                                    onMoveTextLive(item.id, item.x + dx, item.y + dy)
+                                }
+                                is DragTarget.GraphicTarget -> {
+                                    val item = latestState.graphicOverlays.firstOrNull { it.id == target.id } ?: return@detectDragGestures
+                                    onMoveGraphicLive(item.id, item.x + dx, item.y + dy)
+                                }
+                                DragTarget.WatermarkTarget -> {
+                                    val nx = (change.position.x / w).coerceIn(0f, 1f)
+                                    val ny = (change.position.y / h).coerceIn(0f, 1f)
+                                    latestOnMoveWatermark(nx, ny)
                                 }
                             }
-                            else -> null
-                        }
-                    },
-                    onDragEnd = {
-                        if (dragTarget != null) {
-                            dragTarget = null
-                            onCommitDraft()
-                        }
-                    },
-                    onDragCancel = {
-                        if (dragTarget != null) {
-                            dragTarget = null
-                            onCommitDraft()
-                        }
-                    },
-                    onDrag = { change, dragAmount ->
-                        val target = dragTarget ?: return@detectDragGestures
-                        change.consume()
-                        val w = size.width.toFloat().coerceAtLeast(1f)
-                        val h = size.height.toFloat().coerceAtLeast(1f)
-                        val dx = dragAmount.x / w
-                        val dy = dragAmount.y / h
-                        when (target) {
-                            is DragTarget.TextTarget -> {
-                                val item = latestState.textOverlays.firstOrNull { it.id == target.id } ?: return@detectDragGestures
-                                onMoveTextLive(item.id, item.x + dx, item.y + dy)
-                            }
-                            is DragTarget.GraphicTarget -> {
-                                val item = latestState.graphicOverlays.firstOrNull { it.id == target.id } ?: return@detectDragGestures
-                                onMoveGraphicLive(item.id, item.x + dx, item.y + dy)
-                            }
-                        }
-                    },
-                )
-            }
-    } else {
-        modifier
+                        },
+                    )
+                }
+        }
+        else -> modifier
     }
 
+    // Read revision so Canvas invalidates when watermark logo finishes decoding off-thread.
+    val wmRevision = watermarkPreviewRevision
     Canvas(
         modifier = gestureModifier
             .fillMaxSize()
             .testTag("photo_overlays_canvas"),
     ) {
+        @Suppress("UNUSED_EXPRESSION")
+        wmRevision
         drawIntoCanvas { canvas ->
             PhotoOverlayRenderer.drawAllOverlays(
                 canvas = canvas.nativeCanvas,
                 width = size.width,
                 height = size.height,
                 state = editState,
+                watermarkBitmap = watermarkRawBitmap,
+                activeBrushStroke = activeBrushStroke,
             )
         }
 
@@ -243,6 +344,20 @@ internal fun PhotoOverlaysLayer(
                     style = Stroke(width = 2.dp.toPx(), pathEffect = dash),
                 )
             }
+        } else if (activeTab == PhotoToolTab.WATERMARK && editState.watermark.isActive) {
+            val (cx, cy) = PhotoCreativeDefaults.computeWatermarkCenter(
+                width = size.width,
+                height = size.height,
+                boxW = min(size.width, size.height) * editState.watermark.sizeFraction,
+                boxH = min(size.width, size.height) * editState.watermark.sizeFraction * 0.45f,
+                watermark = editState.watermark,
+            )
+            drawCircle(
+                color = accentColor,
+                radius = 20.dp.toPx(),
+                center = Offset(cx, cy),
+                style = Stroke(width = 1.5.dp.toPx(), pathEffect = dash),
+            )
         }
     }
 }
@@ -684,7 +799,7 @@ internal fun StickersAndShapesPanel(
 }
 
 @Composable
-private fun ColorSwatchRow(
+internal fun ColorSwatchRow(
     colors: List<Long>,
     selectedColorArgb: Long,
     onSelect: (Long) -> Unit,
@@ -727,7 +842,7 @@ private fun ColorSwatchRow(
 }
 
 @Composable
-private fun OverlaySliderRow(
+internal fun OverlaySliderRow(
     label: String,
     valueText: String,
     value: Float,

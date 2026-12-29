@@ -130,6 +130,8 @@ data class PhotoEditState(
     val border: PhotoBorderState = PhotoBorderState(),
     val textOverlays: List<PhotoTextOverlay> = emptyList(),
     val graphicOverlays: List<PhotoGraphicOverlay> = emptyList(),
+    val drawingStrokes: List<PhotoBrushStroke> = emptyList(),
+    val watermark: PhotoWatermarkState = PhotoWatermarkState(),
 ) {
     val hasColorMatrixAdjustments: Boolean
         get() = kotlin.math.abs(brightness) > 0.001f ||
@@ -171,8 +173,18 @@ data class PhotoEditState(
             kotlin.math.abs(vignetteSize - 0.5f) > 0.005f ||
             kotlin.math.abs(vignetteSoftness - 0.6f) > 0.005f
 
+    val hasDrawingStrokes: Boolean
+        get() = drawingStrokes.isNotEmpty()
+
+    val hasWatermark: Boolean
+        get() = watermark.isActive
+
     val hasOverlays: Boolean
-        get() = border.isActive || textOverlays.isNotEmpty() || graphicOverlays.isNotEmpty()
+        get() = border.isActive ||
+            textOverlays.isNotEmpty() ||
+            graphicOverlays.isNotEmpty() ||
+            drawingStrokes.isNotEmpty() ||
+            watermark.isActive
 
     val hasVisualAdjustments: Boolean
         get() = !cropRect.isFullFrame ||

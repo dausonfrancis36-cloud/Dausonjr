@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.capabilities.AndroidDeviceCapabilityDetector
 import com.example.data.local.preferences.StudioPreferencesRepository
 import com.example.data.local.preferences.StudioSettings
+import com.example.data.photo.PhotoCollageRenderer
 import com.example.data.photo.PhotoDecodeResult
 import com.example.data.photo.PhotoExportResult
 import com.example.data.photo.PhotoProcessingEngine
@@ -17,6 +18,8 @@ import com.example.data.repository.MediaLibraryRepository
 import com.example.data.repository.ProjectRepository
 import com.example.domain.capabilities.FeatureAccessState
 import com.example.domain.capabilities.FeatureGate
+import com.example.domain.model.CollageLayout
+import com.example.domain.model.CollageSlot
 import com.example.domain.model.CropAspectPreset
 import com.example.domain.model.DeviceCapabilities
 import com.example.domain.model.HslChannelAdjustment
@@ -25,6 +28,9 @@ import com.example.domain.model.MediaAsset
 import com.example.domain.model.MediaType
 import com.example.domain.model.NormalizedCropRect
 import com.example.domain.model.PerformanceTier
+import com.example.domain.model.PhotoBrushStroke
+import com.example.domain.model.PhotoCollageState
+import com.example.domain.model.PhotoCreativeDefaults
 import com.example.domain.model.PhotoEditState
 import com.example.domain.model.PhotoExportFormat
 import com.example.domain.model.PhotoFilterPreset
@@ -37,6 +43,9 @@ import com.example.domain.model.PhotoShapeType
 import com.example.domain.model.PhotoStickerPreset
 import com.example.domain.model.PhotoTextAlign
 import com.example.domain.model.PhotoTextOverlay
+import com.example.domain.model.PhotoWatermarkPosition
+import com.example.domain.model.PhotoWatermarkState
+import com.example.domain.model.PhotoWatermarkType
 import com.example.domain.model.ProjectStatus
 import com.example.domain.model.StudioProject
 import com.example.domain.model.StudioType
@@ -50,6 +59,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -60,6 +71,9 @@ enum class PhotoToolTab(val label: String) {
     TEXT("Text"),
     FRAME("Frame"),
     STICKERS("Stickers"),
+    DRAW("Draw"),
+    WATERMARK("Watermark"),
+    COLLAGE("Collage"),
     RESIZE("Resize"),
 }
 
@@ -73,6 +87,17 @@ data class PhotoEditorUiState(
     val selectedHslChannel: HslColorChannel = HslColorChannel.RED,
     val selectedTextId: String? = null,
     val selectedGraphicId: String? = null,
+    val brushColorArgb: Long = 0xFFEF4444L,
+    val brushSizeFraction: Float = 0.015f,
+    val brushOpacity: Float = 1f,
+    val brushIsEraser: Boolean = false,
+    val watermarkPreviewRevision: Int = 0,
+    val hasSavedWatermarkPreset: Boolean = false,
+    val collageState: PhotoCollageState = PhotoCollageState(),
+    val collagePreviewRevision: Int = 0,
+    val selectedCollageSlotId: String? = null,
+    val isLoadingCollage: Boolean = false,
+    val isExportingCollage: Boolean = false,
     val previewBitmap: ImageBitmap? = null,
     val previewWidth: Int = 0,
     val previewHeight: Int = 0,
@@ -102,6 +127,7 @@ class PhotoEditorViewModel(
     private val capabilityDetector: AndroidDeviceCapabilityDetector,
     private val photoEngine: PhotoProcessingEngine,
     private val initialProjectId: String?,
+    private val collageRenderer: PhotoCollageRenderer? = null,
 ) : ViewModel() {
 
     private val history = PhotoEditHistory()
@@ -146,6 +172,13 @@ class PhotoEditorViewModel(
     private var activeEffectImageBitmap: ImageBitmap? = null
     private var retiredBitmap: Bitmap? = null
     private var renderJob: Job? = null
+    private var watermarkDecodeJob: Job? = null
+    private var collageDecodeJob: Job? = null
+    private var watermarkRawBitmap: Bitmap? = null
+    private var watermarkLoadedUri: String? = null
+    private var savedWatermarkJson: String? = null
+    private val collageRawBitmaps = mutableMapOf<String, Bitmap>()
+    private val watermarkJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private var projectIdToLoad: String? = initialProjectId
     private var loadedSourceKey: String? = null
 
@@ -166,6 +199,12 @@ class PhotoEditorViewModel(
             }
         }
         viewModelScope.launch {
+            preferencesRepository.savedWatermarkJsonFlow.collectLatest { json ->
+                savedWatermarkJson = json
+                _uiState.update { it.copy(hasSavedWatermarkPreset = !json.isNullOrBlank()) }
+            }
+        }
+        viewModelScope.launch {
             mediaLibraryRepository.observeAssetsByType(MediaType.PHOTO).collectLatest { photos ->
                 _uiState.update { it.copy(libraryPhotos = photos) }
             }
@@ -174,6 +213,14 @@ class PhotoEditorViewModel(
             observeProjectSession(initialProjectId)
         }
     }
+
+    fun getWatermarkRawBitmap(): Bitmap? =
+        watermarkRawBitmap?.takeIf { !it.isRecycled }
+
+    fun getCollageSlotRawBitmaps(): Map<String, Bitmap> =
+        collageRawBitmaps.filterValues { !it.isRecycled }
+
+    fun getCollageRenderer(): PhotoCollageRenderer? = collageRenderer
 
     private fun observeProjectSession(projectId: String) {
         projectIdToLoad = projectId
@@ -1161,6 +1208,390 @@ class PhotoEditorViewModel(
         if (changed) commitNewState(current.copy(graphicOverlays = updated))
     }
 
+    // --- Drawing Brush Controls ---
+
+    fun setBrushColor(colorArgb: Long) {
+        _uiState.update { it.copy(brushColorArgb = colorArgb, brushIsEraser = false) }
+    }
+
+    fun setBrushSize(sizeFraction: Float) {
+        val clamped = sizeFraction.coerceIn(PhotoCreativeDefaults.MIN_BRUSH_SIZE, PhotoCreativeDefaults.MAX_BRUSH_SIZE)
+        _uiState.update { it.copy(brushSizeFraction = clamped) }
+    }
+
+    fun setBrushOpacity(opacity: Float) {
+        _uiState.update { it.copy(brushOpacity = opacity.coerceIn(0.05f, 1f)) }
+    }
+
+    fun setBrushEraser(isEraser: Boolean) {
+        _uiState.update { it.copy(brushIsEraser = isEraser) }
+    }
+
+    fun commitBrushStroke(stroke: PhotoBrushStroke) {
+        if (stroke.points.isEmpty()) return
+        val current = _uiState.value.editState
+        commitNewState(current.copy(drawingStrokes = current.drawingStrokes + stroke))
+    }
+
+    fun clearAllBrushStrokes() {
+        val current = _uiState.value.editState
+        if (current.drawingStrokes.isEmpty()) return
+        commitNewState(current.copy(drawingStrokes = emptyList()))
+    }
+
+    // --- Watermark Controls ---
+
+    fun setWatermarkType(type: PhotoWatermarkType) {
+        val current = _uiState.value.editState
+        val nextText = if (type == PhotoWatermarkType.TEXT && current.watermark.text.isBlank()) {
+            "© Dauson Studio"
+        } else {
+            current.watermark.text
+        }
+        commitNewState(current.copy(watermark = current.watermark.copy(type = type, text = nextText)))
+    }
+
+    fun updateWatermarkTextLive(text: String) {
+        val current = _uiState.value.editState
+        updateDraftState(
+            current.copy(
+                watermark = current.watermark.copy(
+                    type = PhotoWatermarkType.TEXT,
+                    text = text,
+                )
+            )
+        )
+    }
+
+    fun importWatermarkImage(uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(errorMessage = null, statusMessage = null) }
+            val resolvedUri = when (val importRes = mediaLibraryRepository.importMediaUriSafe(uri, MediaType.PHOTO)) {
+                is MediaImportResult.Success -> importRes.asset.effectiveUriString
+                else -> uri.toString()
+            }
+            val current = _uiState.value.editState
+            val nextWatermark = current.watermark.copy(
+                type = PhotoWatermarkType.IMAGE,
+                imageUri = resolvedUri,
+            )
+            commitNewState(current.copy(watermark = nextWatermark))
+            syncWatermarkPreviewBitmap(resolvedUri)
+            _uiState.update { it.copy(statusMessage = "Watermark logo imported.") }
+        }
+    }
+
+    fun setWatermarkPosition(position: PhotoWatermarkPosition) {
+        val current = _uiState.value.editState
+        commitNewState(current.copy(watermark = current.watermark.copy(position = position)))
+    }
+
+    fun moveWatermarkLive(x: Float, y: Float) {
+        val current = _uiState.value.editState
+        updateDraftState(
+            current.copy(
+                watermark = current.watermark.copy(
+                    position = PhotoWatermarkPosition.CUSTOM,
+                    x = x.coerceIn(0f, 1f),
+                    y = y.coerceIn(0f, 1f),
+                )
+            )
+        )
+    }
+
+    fun updateWatermarkSizeLive(sizeFraction: Float) {
+        val current = _uiState.value.editState
+        val clamped = sizeFraction.coerceIn(PhotoCreativeDefaults.MIN_WATERMARK_SIZE, PhotoCreativeDefaults.MAX_WATERMARK_SIZE)
+        updateDraftState(current.copy(watermark = current.watermark.copy(sizeFraction = clamped)))
+    }
+
+    fun updateWatermarkRotationLive(degrees: Float) {
+        val current = _uiState.value.editState
+        updateDraftState(current.copy(watermark = current.watermark.copy(rotationDegrees = PhotoOverlayDefaults.clampRotation(degrees))))
+    }
+
+    fun updateWatermarkOpacityLive(opacity: Float) {
+        val current = _uiState.value.editState
+        updateDraftState(current.copy(watermark = current.watermark.copy(opacity = opacity.coerceIn(0.05f, 1f))))
+    }
+
+    fun setWatermarkColor(colorArgb: Long) {
+        val current = _uiState.value.editState
+        commitNewState(current.copy(watermark = current.watermark.copy(colorArgb = colorArgb)))
+    }
+
+    fun setWatermarkFont(fontFamily: PhotoFontFamily) {
+        val current = _uiState.value.editState
+        commitNewState(current.copy(watermark = current.watermark.copy(fontFamily = fontFamily)))
+    }
+
+    fun setWatermarkAlignment(alignment: PhotoTextAlign) {
+        val current = _uiState.value.editState
+        commitNewState(current.copy(watermark = current.watermark.copy(alignment = alignment)))
+    }
+
+    fun updateWatermarkMarginLive(marginFraction: Float) {
+        val current = _uiState.value.editState
+        updateDraftState(current.copy(watermark = current.watermark.copy(marginFraction = marginFraction.coerceIn(0f, 0.25f))))
+    }
+
+    fun removeWatermark() {
+        val current = _uiState.value.editState
+        if (current.watermark.type == PhotoWatermarkType.NONE && current.watermark.imageUri == null) return
+        commitNewState(current.copy(watermark = current.watermark.copy(type = PhotoWatermarkType.NONE)))
+    }
+
+    fun savePreferredWatermark() {
+        val wm = _uiState.value.editState.watermark
+        if (!wm.isActive) {
+            _uiState.update { it.copy(errorMessage = "Configure a text or logo watermark before saving as default.") }
+            return
+        }
+        viewModelScope.launch {
+            val encoded = runCatching { watermarkJson.encodeToString(wm) }.getOrNull()
+            if (encoded == null) {
+                _uiState.update { it.copy(errorMessage = "Could not serialize watermark settings.") }
+                return@launch
+            }
+            val result = preferencesRepository.setSavedWatermarkJson(encoded)
+            if (result.isSuccess) {
+                savedWatermarkJson = encoded
+                _uiState.update {
+                    it.copy(
+                        hasSavedWatermarkPreset = true,
+                        statusMessage = "Saved watermark as reusable default.",
+                    )
+                }
+            } else {
+                _uiState.update { it.copy(errorMessage = "Failed to save watermark preference.") }
+            }
+        }
+    }
+
+    fun loadPreferredWatermark() {
+        val json = savedWatermarkJson
+        if (json.isNullOrBlank()) {
+            _uiState.update { it.copy(errorMessage = "No saved watermark preset found.") }
+            return
+        }
+        val decoded = runCatching { watermarkJson.decodeFromString<PhotoWatermarkState>(json) }.getOrNull()
+        if (decoded == null) {
+            _uiState.update { it.copy(errorMessage = "Saved watermark preset could not be read.") }
+            return
+        }
+        val current = _uiState.value.editState
+        commitNewState(current.copy(watermark = decoded))
+        syncWatermarkPreviewBitmap(decoded.imageUri)
+        _uiState.update { it.copy(statusMessage = "Applied saved watermark preset.") }
+    }
+
+    private fun syncWatermarkPreviewBitmap(uriString: String?) {
+        if (uriString.isNullOrBlank()) {
+            watermarkDecodeJob?.cancel()
+            val old = watermarkRawBitmap
+            watermarkRawBitmap = null
+            watermarkLoadedUri = null
+            _uiState.update { it.copy(watermarkPreviewRevision = it.watermarkPreviewRevision + 1) }
+            if (old != null && !old.isRecycled) old.recycle()
+            return
+        }
+        if (watermarkLoadedUri == uriString && watermarkRawBitmap != null && !watermarkRawBitmap!!.isRecycled) {
+            return
+        }
+        watermarkDecodeJob?.cancel()
+        watermarkDecodeJob = viewModelScope.launch {
+            val decoded = when (val res = photoEngine.loadPreviewBitmap(uriString, 512)) {
+                is PhotoDecodeResult.Success -> res.previewBitmap
+                else -> null
+            }
+            val old = watermarkRawBitmap
+            watermarkRawBitmap = decoded
+            watermarkLoadedUri = if (decoded != null) uriString else null
+            _uiState.update { it.copy(watermarkPreviewRevision = it.watermarkPreviewRevision + 1) }
+            if (old != null && old !== decoded && !old.isRecycled) old.recycle()
+        }
+    }
+
+    // --- Photo Collage Controls ---
+
+    fun setCollagePhotos(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val capped = uris.take(PhotoCreativeDefaults.MAX_COLLAGE_PHOTOS)
+        if (capped.size < PhotoCreativeDefaults.MIN_COLLAGE_PHOTOS) {
+            _uiState.update { it.copy(errorMessage = "Please select between 2 and 6 photos for a collage.") }
+            return
+        }
+        collageDecodeJob?.cancel()
+        collageDecodeJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingCollage = true, errorMessage = null, statusMessage = null) }
+            val resolvedUris = capped.map { uri ->
+                when (val imported = mediaLibraryRepository.importMediaUriSafe(uri, MediaType.PHOTO)) {
+                    is MediaImportResult.Success -> imported.asset.effectiveUriString
+                    else -> uri.toString()
+                }
+            }
+            val slots = resolvedUris.mapIndexed { index, uriStr ->
+                CollageSlot(id = "slot_${System.nanoTime()}_$index", uriString = uriStr)
+            }
+            val layout = PhotoCreativeDefaults.recommendedLayoutForCount(slots.size)
+            val renderer = collageRenderer
+            val newBitmaps = mutableMapOf<String, Bitmap>()
+            slots.forEach { slot ->
+                val bmp = if (renderer != null) {
+                    renderer.decodePreviewSlotBitmap(slot.uriString, 512)
+                } else {
+                    when (val res = photoEngine.loadPreviewBitmap(slot.uriString, 512)) {
+                        is PhotoDecodeResult.Success -> res.previewBitmap
+                        else -> null
+                    }
+                }
+                if (bmp != null) {
+                    newBitmaps[slot.id] = bmp
+                }
+            }
+
+            val oldBitmaps = collageRawBitmaps.values.toList()
+            collageRawBitmaps.clear()
+            collageRawBitmaps.putAll(newBitmaps)
+            _uiState.update { state ->
+                state.copy(
+                    collageState = state.collageState.copy(layout = layout, slots = slots),
+                    selectedCollageSlotId = slots.firstOrNull()?.id,
+                    collagePreviewRevision = state.collagePreviewRevision + 1,
+                    isLoadingCollage = false,
+                    statusMessage = "Loaded ${slots.size} photos into ${layout.label} collage.",
+                )
+            }
+            oldBitmaps.forEach { if (!it.isRecycled) it.recycle() }
+        }
+    }
+
+    fun setCollageLayout(layout: CollageLayout) {
+        _uiState.update { it.copy(collageState = it.collageState.copy(layout = layout)) }
+    }
+
+    fun updateCollageSpacingLive(spacingFraction: Float) {
+        val clamped = spacingFraction.coerceIn(0f, PhotoCreativeDefaults.MAX_COLLAGE_SPACING)
+        _uiState.update { it.copy(collageState = it.collageState.copy(spacingFraction = clamped)) }
+    }
+
+    fun updateCollageCornerRadiusLive(radiusFraction: Float) {
+        val clamped = radiusFraction.coerceIn(0f, PhotoCreativeDefaults.MAX_COLLAGE_CORNER_RADIUS)
+        _uiState.update { it.copy(collageState = it.collageState.copy(cornerRadiusFraction = clamped)) }
+    }
+
+    fun setCollageBackgroundColor(colorArgb: Long) {
+        _uiState.update { it.copy(collageState = it.collageState.copy(backgroundColorArgb = colorArgb)) }
+    }
+
+    fun toggleCollageWatermark() {
+        _uiState.update {
+            it.copy(collageState = it.collageState.copy(applyWatermark = !it.collageState.applyWatermark))
+        }
+    }
+
+    fun selectCollageSlot(slotId: String?) {
+        _uiState.update { it.copy(selectedCollageSlotId = slotId) }
+    }
+
+    fun panCollageSlotLive(slotId: String, deltaPanX: Float, deltaPanY: Float) {
+        _uiState.update { state ->
+            val nextSlots = state.collageState.slots.map { slot ->
+                if (slot.id == slotId) {
+                    slot.copy(
+                        panX = (slot.panX + deltaPanX).coerceIn(-1f, 1f),
+                        panY = (slot.panY + deltaPanY).coerceIn(-1f, 1f),
+                    )
+                } else {
+                    slot
+                }
+            }
+            state.copy(
+                selectedCollageSlotId = slotId,
+                collageState = state.collageState.copy(slots = nextSlots),
+            )
+        }
+    }
+
+    fun resetCollageSlotPosition(slotId: String) {
+        _uiState.update { state ->
+            val nextSlots = state.collageState.slots.map { slot ->
+                if (slot.id == slotId) slot.copy(panX = 0f, panY = 0f, zoom = 1f) else slot
+            }
+            state.copy(collageState = state.collageState.copy(slots = nextSlots))
+        }
+    }
+
+    fun clearCollage() {
+        collageDecodeJob?.cancel()
+        val oldBitmaps = collageRawBitmaps.values.toList()
+        collageRawBitmaps.clear()
+        _uiState.update {
+            it.copy(
+                collageState = PhotoCollageState(),
+                selectedCollageSlotId = null,
+                collagePreviewRevision = it.collagePreviewRevision + 1,
+                statusMessage = "Cleared collage.",
+            )
+        }
+        oldBitmaps.forEach { if (!it.isRecycled) it.recycle() }
+    }
+
+    fun exportCollageToGallery(
+        format: PhotoExportFormat = PhotoExportFormat.JPEG,
+        quality: Int = 92,
+        fileName: String = "dauson_collage_${System.currentTimeMillis() / 1000}",
+        outputEdgePx: Int = 1800,
+    ) {
+        if (_uiState.value.isExportingCollage) return
+        val collage = _uiState.value.collageState
+        if (!collage.hasEnoughPhotos) {
+            _uiState.update { it.copy(errorMessage = "Select at least 2 photos before exporting a collage.") }
+            return
+        }
+        val renderer = collageRenderer
+        if (renderer == null) {
+            _uiState.update { it.copy(errorMessage = "Collage renderer is unavailable.") }
+            return
+        }
+        val watermark = _uiState.value.editState.watermark
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isExportingCollage = true,
+                    errorMessage = null,
+                    statusMessage = "Exporting collage...",
+                )
+            }
+            when (val res = renderer.exportCollageToMediaStore(collage, watermark, fileName, format, quality, outputEdgePx)) {
+                is PhotoExportResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            isExportingCollage = false,
+                            statusMessage = "Exported collage ${res.outputDisplayName} (${res.outputWidth}×${res.outputHeight}).",
+                        )
+                    }
+                }
+                is PhotoExportResult.InsufficientStorage -> {
+                    _uiState.update {
+                        it.copy(
+                            isExportingCollage = false,
+                            errorMessage = "Insufficient storage (${res.availableMb} MB free, ~${res.requiredMb} MB needed).",
+                        )
+                    }
+                }
+                is PhotoExportResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            isExportingCollage = false,
+                            errorMessage = "Collage export failed: ${res.reason}",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     // --- History & Original Comparison ---
 
     fun commitCurrentDraft() {
@@ -1418,6 +1849,7 @@ class PhotoEditorViewModel(
                 hasUnsavedChanges = hasUnsaved,
             )
         }
+        syncWatermarkPreviewBitmap(current.watermark.imageUri)
     }
 
     private fun maybeAutosave() {
@@ -1696,6 +2128,8 @@ class PhotoEditorViewModel(
     override fun onCleared() {
         super.onCleared()
         renderJob?.cancel()
+        watermarkDecodeJob?.cancel()
+        collageDecodeJob?.cancel()
         val toRecycle = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Bitmap, Boolean>())
         listOfNotNull(
             retiredBitmap,
@@ -1703,7 +2137,10 @@ class PhotoEditorViewModel(
             effectBufferB,
             activeRenderedBitmap,
             basePreviewBitmap,
+            watermarkRawBitmap,
         ).forEach { toRecycle.add(it) }
+        collageRawBitmaps.values.forEach { toRecycle.add(it) }
+        collageRawBitmaps.clear()
         toRecycle.forEach { if (!it.isRecycled) it.recycle() }
         retiredBitmap = null
         effectBufferA = null
@@ -1715,6 +2152,8 @@ class PhotoEditorViewModel(
         activeRenderedBitmap = null
         activeRenderedImageBitmap = null
         basePreviewBitmap = null
+        watermarkRawBitmap = null
+        watermarkLoadedUri = null
         renderedGeometryKey = null
     }
 }

@@ -1,5 +1,6 @@
 package com.example.ui.photo
 
+import android.graphics.Bitmap
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -84,11 +85,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.photo.PhotoCollageRenderer
 import com.example.domain.model.CropAspectPreset
 import com.example.domain.model.HslChannelAdjustment
 import com.example.domain.model.HslColorChannel
 import com.example.domain.model.MediaAsset
 import com.example.domain.model.NormalizedCropRect
+import com.example.domain.model.PhotoBrushStroke
 import com.example.domain.model.PhotoEditState
 import com.example.domain.model.PhotoExportFormat
 import com.example.domain.model.PhotoFilterPreset
@@ -122,9 +125,36 @@ internal fun PhotoPreviewStage(
     onSelectGraphic: (String?) -> Unit = {},
     onMoveTextLive: (String, Float, Float) -> Unit = { _, _, _ -> },
     onMoveGraphicLive: (String, Float, Float) -> Unit = { _, _, _ -> },
+    watermarkRawBitmap: Bitmap? = null,
+    collageRenderer: PhotoCollageRenderer? = null,
+    collageSlotBitmaps: Map<String, Bitmap> = emptyMap(),
+    onCommitBrushStroke: (PhotoBrushStroke) -> Unit = {},
+    onMoveWatermarkLive: (Float, Float) -> Unit = { _, _ -> },
+    onPickCollagePhotos: () -> Unit = {},
+    onSelectCollageSlot: (String?) -> Unit = {},
+    onPanCollageSlotLive: (String, Float, Float) -> Unit = { _, _, _ -> },
     onCommitDraft: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (state.activeTab == PhotoToolTab.COLLAGE) {
+        CollagePreviewStage(
+            collage = state.collageState,
+            collageRenderer = collageRenderer,
+            slotBitmaps = collageSlotBitmaps,
+            collagePreviewRevision = state.collagePreviewRevision,
+            watermark = state.editState.watermark,
+            watermarkRawBitmap = watermarkRawBitmap,
+            watermarkPreviewRevision = state.watermarkPreviewRevision,
+            selectedSlotId = state.selectedCollageSlotId,
+            isLoadingCollage = state.isLoadingCollage,
+            onPickPhotos = onPickCollagePhotos,
+            onSelectSlot = onSelectCollageSlot,
+            onPanSlotLive = onPanCollageSlotLive,
+            modifier = modifier,
+        )
+        return
+    }
+
     val studioColors = LocalStudioColors.current
     val bitmap = state.previewBitmap
 
@@ -327,7 +357,11 @@ internal fun PhotoPreviewStage(
                             }
 
                             if (!state.isPreviewingOriginal &&
-                                (editState.hasOverlays || state.activeTab == PhotoToolTab.TEXT || state.activeTab == PhotoToolTab.STICKERS)
+                                (editState.hasOverlays ||
+                                    state.activeTab == PhotoToolTab.TEXT ||
+                                    state.activeTab == PhotoToolTab.STICKERS ||
+                                    state.activeTab == PhotoToolTab.DRAW ||
+                                    state.activeTab == PhotoToolTab.WATERMARK)
                             ) {
                                 PhotoOverlaysLayer(
                                     editState = editState,
@@ -339,6 +373,14 @@ internal fun PhotoPreviewStage(
                                     onMoveTextLive = onMoveTextLive,
                                     onMoveGraphicLive = onMoveGraphicLive,
                                     onCommitDraft = onCommitDraft,
+                                    watermarkRawBitmap = watermarkRawBitmap,
+                                    watermarkPreviewRevision = state.watermarkPreviewRevision,
+                                    brushColorArgb = state.brushColorArgb,
+                                    brushSizeFraction = state.brushSizeFraction,
+                                    brushOpacity = state.brushOpacity,
+                                    brushIsEraser = state.brushIsEraser,
+                                    onCommitBrushStroke = onCommitBrushStroke,
+                                    onMoveWatermarkLive = onMoveWatermarkLive,
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }

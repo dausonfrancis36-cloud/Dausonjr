@@ -31,10 +31,13 @@ import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BorderOuter
+import androidx.compose.material.icons.rounded.BrandingWatermark
+import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.PhotoSizeSelectLarge
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
@@ -122,6 +125,20 @@ fun PhotoEditorScreen(
         },
     )
 
+    val watermarkLogoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = { uri ->
+            if (uri != null) viewModel.importWatermarkImage(uri) else viewModel.onImportCancelled()
+        },
+    )
+
+    val collagePhotosPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(6),
+        onResult = { uris ->
+            if (uris.isNotEmpty()) viewModel.setCollagePhotos(uris) else viewModel.onImportCancelled()
+        },
+    )
+
     val exportSaveAsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("image/*"),
         onResult = { uri ->
@@ -144,6 +161,7 @@ fun PhotoEditorScreen(
     val currentMode = state.settings.editingMode
     val modeAccent = modeAccentColor(currentMode)
     val hasPhoto = state.previewBitmap != null
+    val hasActiveStage = hasPhoto || state.activeTab == PhotoToolTab.COLLAGE
 
     val cropUnlocked = FeatureGate.hasModeAccess(StudioFeature.PHOTO_CROP_ROTATE, currentMode)
     val adjustUnlocked = FeatureGate.hasModeAccess(StudioFeature.PHOTO_BASIC_ADJUSTMENTS, currentMode)
@@ -335,6 +353,15 @@ fun PhotoEditorScreen(
             val launchRelinkSaf = {
                 relinkSafPicker.launch(arrayOf("image/jpeg", "image/png", "image/webp", "image/*"))
             }
+            val launchWatermarkLogo = {
+                watermarkLogoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
+            val launchCollagePicker = {
+                collagePhotosPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
+            val watermarkRawBitmap = viewModel.getWatermarkRawBitmap()
+            val collageSlotBitmaps = viewModel.getCollageSlotRawBitmaps()
+            val collageRenderer = viewModel.getCollageRenderer()
 
             if (isWideWorkspace) {
                 Row(
@@ -354,6 +381,14 @@ fun PhotoEditorScreen(
                         onSelectGraphic = viewModel::selectGraphicOverlay,
                         onMoveTextLive = viewModel::moveTextOverlayLive,
                         onMoveGraphicLive = viewModel::moveGraphicOverlayLive,
+                        watermarkRawBitmap = watermarkRawBitmap,
+                        collageRenderer = collageRenderer,
+                        collageSlotBitmaps = collageSlotBitmaps,
+                        onCommitBrushStroke = viewModel::commitBrushStroke,
+                        onMoveWatermarkLive = viewModel::moveWatermarkLive,
+                        onPickCollagePhotos = launchCollagePicker,
+                        onSelectCollageSlot = viewModel::selectCollageSlot,
+                        onPanCollageSlotLive = viewModel::panCollageSlotLive,
                         onCommitDraft = viewModel::commitCurrentDraft,
                         modifier = Modifier
                             .weight(1.35f)
@@ -368,6 +403,8 @@ fun PhotoEditorScreen(
                         upcomingPhotoCount = upcomingPhotoCount,
                         viewModel = viewModel,
                         onPickPhotoPicker = launchPicker,
+                        onPickWatermarkLogo = launchWatermarkLogo,
+                        onPickCollagePhotos = launchCollagePicker,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight(),
@@ -391,9 +428,17 @@ fun PhotoEditorScreen(
                         onSelectGraphic = viewModel::selectGraphicOverlay,
                         onMoveTextLive = viewModel::moveTextOverlayLive,
                         onMoveGraphicLive = viewModel::moveGraphicOverlayLive,
+                        watermarkRawBitmap = watermarkRawBitmap,
+                        collageRenderer = collageRenderer,
+                        collageSlotBitmaps = collageSlotBitmaps,
+                        onCommitBrushStroke = viewModel::commitBrushStroke,
+                        onMoveWatermarkLive = viewModel::moveWatermarkLive,
+                        onPickCollagePhotos = launchCollagePicker,
+                        onSelectCollageSlot = viewModel::selectCollageSlot,
+                        onPanCollageSlotLive = viewModel::panCollageSlotLive,
                         onCommitDraft = viewModel::commitCurrentDraft,
                         modifier = Modifier
-                            .weight(if (hasPhoto) 1.2f else 1f)
+                            .weight(if (hasActiveStage) 1.2f else 1f)
                             .fillMaxWidth(),
                     )
 
@@ -405,7 +450,9 @@ fun PhotoEditorScreen(
                         upcomingPhotoCount = upcomingPhotoCount,
                         viewModel = viewModel,
                         onPickPhotoPicker = launchPicker,
-                        modifier = if (hasPhoto) {
+                        onPickWatermarkLogo = launchWatermarkLogo,
+                        onPickCollagePhotos = launchCollagePicker,
+                        modifier = if (hasActiveStage) {
                             Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
@@ -453,6 +500,8 @@ private fun PhotoInspectorContainer(
     upcomingPhotoCount: Int,
     viewModel: PhotoEditorViewModel,
     onPickPhotoPicker: () -> Unit,
+    onPickWatermarkLogo: () -> Unit,
+    onPickCollagePhotos: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -482,6 +531,9 @@ private fun PhotoInspectorContainer(
                             PhotoToolTab.TEXT -> Icons.Rounded.TextFields
                             PhotoToolTab.FRAME -> Icons.Rounded.BorderOuter
                             PhotoToolTab.STICKERS -> Icons.Rounded.AutoAwesome
+                            PhotoToolTab.DRAW -> Icons.Rounded.Brush
+                            PhotoToolTab.WATERMARK -> Icons.Rounded.BrandingWatermark
+                            PhotoToolTab.COLLAGE -> Icons.Rounded.GridView
                             PhotoToolTab.RESIZE -> Icons.Rounded.PhotoSizeSelectLarge
                         }
                         FilterChip(
@@ -508,8 +560,9 @@ private fun PhotoInspectorContainer(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+            val allowScrollPanel = hasPhoto || state.activeTab == PhotoToolTab.COLLAGE
             Column(
-                modifier = if (hasPhoto) {
+                modifier = if (allowScrollPanel) {
                     Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -519,7 +572,24 @@ private fun PhotoInspectorContainer(
                 },
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-            if (!hasPhoto) {
+            if (state.activeTab == PhotoToolTab.COLLAGE) {
+                CollagePanel(
+                    collage = state.collageState,
+                    selectedSlotId = state.selectedCollageSlotId,
+                    isLoadingCollage = state.isLoadingCollage,
+                    isExportingCollage = state.isExportingCollage,
+                    hasActiveWatermark = state.editState.watermark.isActive,
+                    onPickPhotos = onPickCollagePhotos,
+                    onSelectLayout = viewModel::setCollageLayout,
+                    onSpacingChange = viewModel::updateCollageSpacingLive,
+                    onCornerRadiusChange = viewModel::updateCollageCornerRadiusLive,
+                    onBackgroundColorChange = viewModel::setCollageBackgroundColor,
+                    onToggleWatermark = viewModel::toggleCollageWatermark,
+                    onResetSlotPosition = viewModel::resetCollageSlotPosition,
+                    onClearCollage = viewModel::clearCollage,
+                    onExportCollage = { viewModel.exportCollageToGallery() },
+                )
+            } else if (!hasPhoto) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -660,6 +730,49 @@ private fun PhotoInspectorContainer(
                             onCommitDraft = viewModel::commitCurrentDraft,
                         )
                     }
+
+                    PhotoToolTab.DRAW -> if (adjustUnlocked) {
+                        DrawingBrushPanel(
+                            brushColorArgb = state.brushColorArgb,
+                            brushSizeFraction = state.brushSizeFraction,
+                            brushOpacity = state.brushOpacity,
+                            brushIsEraser = state.brushIsEraser,
+                            strokeCount = state.editState.drawingStrokes.size,
+                            canUndo = state.canUndo,
+                            canRedo = state.canRedo,
+                            onSelectColor = viewModel::setBrushColor,
+                            onSizeChange = viewModel::setBrushSize,
+                            onOpacityChange = viewModel::setBrushOpacity,
+                            onSetEraser = viewModel::setBrushEraser,
+                            onUndo = viewModel::undo,
+                            onRedo = viewModel::redo,
+                            onClearAll = viewModel::clearAllBrushStrokes,
+                        )
+                    }
+
+                    PhotoToolTab.WATERMARK -> if (adjustUnlocked) {
+                        WatermarkPanel(
+                            watermark = state.editState.watermark,
+                            hasSavedPreset = state.hasSavedWatermarkPreset,
+                            onSetType = viewModel::setWatermarkType,
+                            onTextChange = viewModel::updateWatermarkTextLive,
+                            onImportLogo = onPickWatermarkLogo,
+                            onSetPosition = viewModel::setWatermarkPosition,
+                            onSizeLive = viewModel::updateWatermarkSizeLive,
+                            onRotationLive = viewModel::updateWatermarkRotationLive,
+                            onOpacityLive = viewModel::updateWatermarkOpacityLive,
+                            onMarginLive = viewModel::updateWatermarkMarginLive,
+                            onColorChange = viewModel::setWatermarkColor,
+                            onFontChange = viewModel::setWatermarkFont,
+                            onAlignmentChange = viewModel::setWatermarkAlignment,
+                            onSavePreferred = viewModel::savePreferredWatermark,
+                            onApplySaved = viewModel::loadPreferredWatermark,
+                            onRemove = viewModel::removeWatermark,
+                            onCommitDraft = viewModel::commitCurrentDraft,
+                        )
+                    }
+
+                    PhotoToolTab.COLLAGE -> Unit
 
                     PhotoToolTab.RESIZE -> if (cropUnlocked) {
                         ResizePanel(

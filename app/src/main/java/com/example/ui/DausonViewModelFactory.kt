@@ -60,6 +60,7 @@ class DausonViewModelFactory(
             capabilityDetector = container.capabilityDetector,
             photoEngine = container.photoProcessingEngine,
             initialProjectId = initialProjectId,
+            collageRenderer = container.photoCollageRenderer,
         ) as T
         modelClass.isAssignableFrom(VideoTrimViewModel::class.java) -> VideoTrimViewModel(
             context = container.applicationContext,
