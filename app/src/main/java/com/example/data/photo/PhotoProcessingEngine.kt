@@ -206,6 +206,7 @@ class PhotoProcessingEngine(
         state: PhotoEditState,
         applyCrop: Boolean,
         maxRenderDimension: Int = 1440,
+        applyColorFilter: Boolean = true,
     ): Bitmap = withContext(Dispatchers.Default) {
         val effectiveState = if (applyCrop) {
             state
@@ -239,6 +240,7 @@ class PhotoProcessingEngine(
             state = effectiveState,
             outputWidth = resizeAspectAdjusted.first,
             outputHeight = resizeAspectAdjusted.second,
+            applyColorFilter = applyColorFilter,
         )
     }
 
@@ -531,6 +533,7 @@ class PhotoProcessingEngine(
         state: PhotoEditState,
         outputWidth: Int,
         outputHeight: Int,
+        applyColorFilter: Boolean = true,
     ): Bitmap {
         val safeW = outputWidth.coerceIn(1, MAX_EXPORT_DIMENSION)
         val safeH = outputHeight.coerceIn(1, MAX_EXPORT_DIMENSION)
@@ -571,9 +574,10 @@ class PhotoProcessingEngine(
             postScale(safeW / cropW, safeH / cropH)
         }
 
-        val colorMatrix = ColorMatrix(PhotoColorMath.buildColorMatrix(state))
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG).apply {
-            colorFilter = ColorMatrixColorFilter(colorMatrix)
+            if (applyColorFilter) {
+                colorFilter = ColorMatrixColorFilter(ColorMatrix(PhotoColorMath.buildColorMatrix(state)))
+            }
         }
 
         canvas.drawBitmap(sourceBitmap, matrix, paint)

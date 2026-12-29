@@ -522,7 +522,9 @@ private fun PhotoInspectorContainer(
                         ColorAdjustmentsPanel(
                             editState = state.editState,
                             onBrightnessLive = viewModel::updateBrightnessLive,
+                            onResetBrightness = viewModel::resetBrightness,
                             onContrastLive = viewModel::updateContrastLive,
+                            onResetContrast = viewModel::resetContrast,
                             onSaturationLive = viewModel::updateSaturationLive,
                             onWarmthLive = viewModel::updateWarmthLive,
                             onTintLive = viewModel::updateTintLive,

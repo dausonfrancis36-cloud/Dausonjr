@@ -44,6 +44,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -67,6 +68,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -242,6 +245,30 @@ internal fun PhotoPreviewStage(
                                 .aspectRatio(imgRatio, matchHeightConstraintsFirst = true)
                         }
 
+                        val editState = state.editState
+                        val previewColorFilter = remember(
+                            state.isPreviewingOriginal,
+                            editState.brightness,
+                            editState.contrast,
+                            editState.saturation,
+                            editState.warmth,
+                            editState.tint,
+                            editState.filter,
+                            editState.filterStrength,
+                        ) {
+                            val hasColorAdjustment = abs(editState.brightness) > 0.001f ||
+                                abs(editState.contrast - 1f) > 0.001f ||
+                                abs(editState.saturation - 1f) > 0.001f ||
+                                abs(editState.warmth) > 0.001f ||
+                                abs(editState.tint) > 0.001f ||
+                                (editState.filter != PhotoFilterPreset.NONE && editState.filterStrength > 0.001f)
+                            if (state.isPreviewingOriginal || !hasColorAdjustment) {
+                                null
+                            } else {
+                                ColorFilter.colorMatrix(ColorMatrix(PhotoColorMath.buildColorMatrix(editState)))
+                            }
+                        }
+
                         Box(
                             modifier = frameModifier.clip(MaterialTheme.shapes.small),
                             contentAlignment = Alignment.Center,
@@ -250,6 +277,7 @@ internal fun PhotoPreviewStage(
                                 bitmap = bitmap,
                                 contentDescription = state.editState.sourceDisplayName.ifBlank { "Photo preview" },
                                 contentScale = ContentScale.FillBounds,
+                                colorFilter = previewColorFilter,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .testTag("photo_preview_image"),
@@ -652,7 +680,9 @@ internal fun CropAndTransformPanel(
 internal fun ColorAdjustmentsPanel(
     editState: PhotoEditState,
     onBrightnessLive: (Float) -> Unit,
+    onResetBrightness: () -> Unit = {},
     onContrastLive: (Float) -> Unit,
+    onResetContrast: () -> Unit = {},
     onSaturationLive: (Float) -> Unit,
     onWarmthLive: (Float) -> Unit,
     onTintLive: (Float) -> Unit,
@@ -667,6 +697,10 @@ internal fun ColorAdjustmentsPanel(
             onValueChange = onBrightnessLive,
             onValueChangeFinished = onCommitDraft,
             testTag = "photo_slider_brightness",
+            onReset = onResetBrightness,
+            isModified = abs(editState.brightness) > 0.005f,
+            resetContentDescription = stringResource(R.string.photo_reset_brightness),
+            resetTestTag = "photo_reset_brightness_button",
         )
         AdjustmentSliderRow(
             label = "Contrast",
@@ -676,6 +710,10 @@ internal fun ColorAdjustmentsPanel(
             onValueChange = onContrastLive,
             onValueChangeFinished = onCommitDraft,
             testTag = "photo_slider_contrast",
+            onReset = onResetContrast,
+            isModified = abs(editState.contrast - 1f) > 0.005f,
+            resetContentDescription = stringResource(R.string.photo_reset_contrast),
+            resetTestTag = "photo_reset_contrast_button",
         )
         AdjustmentSliderRow(
             label = "Saturation",
@@ -893,6 +931,10 @@ private fun AdjustmentSliderRow(
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: () -> Unit,
     testTag: String,
+    onReset: (() -> Unit)? = null,
+    isModified: Boolean = false,
+    resetContentDescription: String? = null,
+    resetTestTag: String? = null,
 ) {
     Column {
         Row(
@@ -901,11 +943,29 @@ private fun AdjustmentSliderRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(text = label, style = MaterialTheme.typography.labelLarge)
-            Text(
-                text = valueText,
-                style = MaterialTheme.typography.labelMedium,
-                color = LocalStudioColors.current.photoAccent,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = valueText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = LocalStudioColors.current.photoAccent,
+                )
+                if (onReset != null) {
+                    IconButton(
+                        onClick = onReset,
+                        enabled = isModified,
+                        modifier = if (resetTestTag != null) Modifier.testTag(resetTestTag) else Modifier,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.RestartAlt,
+                            contentDescription = resetContentDescription,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
         }
         Slider(
             value = value,

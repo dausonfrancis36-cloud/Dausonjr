@@ -145,6 +145,49 @@ class Phase3PhotoStudioTest {
     }
 
     @Test
+    fun `brightness and contrast combine accurately and reset independently with undo redo`() {
+        val combined = PhotoColorMath.buildColorMatrix(
+            PhotoEditState(brightness = 0.25f, contrast = 1.5f)
+        )
+        val expectedTranslate = 128f * (1f - 1.5f) + 0.25f * 160f // -64 + 40 = -24
+        assertEquals(1.5f, combined[0], 0.001f)
+        assertEquals(1.5f, combined[6], 0.001f)
+        assertEquals(1.5f, combined[12], 0.001f)
+        assertEquals(expectedTranslate, combined[4], 0.001f)
+        assertEquals(expectedTranslate, combined[9], 0.001f)
+        assertEquals(expectedTranslate, combined[14], 0.001f)
+
+        val negativeBoth = PhotoColorMath.buildColorMatrix(
+            PhotoEditState(brightness = -0.5f, contrast = 0.5f)
+        )
+        val expectedNegTranslate = 128f * (1f - 0.5f) + (-0.5f) * 160f // 64 - 80 = -16
+        assertEquals(0.5f, negativeBoth[0], 0.001f)
+        assertEquals(expectedNegTranslate, negativeBoth[4], 0.001f)
+
+        val initial = PhotoEditState(sourceUri = "content://media/photo/2")
+        val history = PhotoEditHistory(initialState = initial)
+        val adjusted = initial.copy(brightness = 0.4f, contrast = 1.6f)
+        history.record(adjusted)
+
+        // Reset brightness only -> contrast must be preserved
+        val brightnessReset = adjusted.copy(brightness = 0f)
+        history.record(brightnessReset)
+        assertEquals(0f, history.currentState.brightness, 0.001f)
+        assertEquals(1.6f, history.currentState.contrast, 0.001f)
+
+        // Reset contrast only -> brightness stays 0f
+        val contrastReset = brightnessReset.copy(contrast = 1f)
+        history.record(contrastReset)
+        assertEquals(0f, history.currentState.brightness, 0.001f)
+        assertEquals(1f, history.currentState.contrast, 0.001f)
+
+        // Undo contrast reset and brightness reset individually
+        assertEquals(brightnessReset, history.undo())
+        assertEquals(adjusted, history.undo())
+        assertEquals(brightnessReset, history.redo())
+    }
+
+    @Test
     fun `editing history supports reliable undo redo reset and clears redo on new edit`() {
         val initial = PhotoEditState(
             sourceAssetId = "asset-99",

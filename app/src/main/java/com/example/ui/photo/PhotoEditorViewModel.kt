@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class PhotoToolTab(val label: String) {
@@ -90,8 +91,23 @@ class PhotoEditorViewModel(
     private val _uiState = MutableStateFlow(PhotoEditorUiState())
     val uiState: StateFlow<PhotoEditorUiState> = _uiState.asStateFlow()
 
+    private data class PreviewGeometryKey(
+        val baseWidth: Int,
+        val baseHeight: Int,
+        val cropRect: NormalizedCropRect,
+        val rotationQuarterTurns: Int,
+        val straightenDegrees: Float,
+        val flipHorizontal: Boolean,
+        val resizeWidth: Int?,
+        val resizeHeight: Int?,
+        val applyCrop: Boolean,
+        val maxRenderDimension: Int,
+    )
+
     private var basePreviewBitmap: Bitmap? = null
     private var activeRenderedBitmap: Bitmap? = null
+    private var activeRenderedImageBitmap: ImageBitmap? = null
+    private var renderedGeometryKey: PreviewGeometryKey? = null
     private var renderJob: Job? = null
     private var projectIdToLoad: String? = initialProjectId
     private var loadedSourceKey: String? = null
@@ -324,7 +340,8 @@ class PhotoEditorViewModel(
             is PhotoDecodeResult.Success -> {
                 val oldBase = basePreviewBitmap
                 basePreviewBitmap = decodeResult.previewBitmap
-                if (oldBase != null && oldBase !== decodeResult.previewBitmap) {
+                renderedGeometryKey = null
+                if (oldBase != null && oldBase !== decodeResult.previewBitmap && !oldBase.isRecycled) {
                     oldBase.recycle()
                 }
 
@@ -512,8 +529,20 @@ class PhotoEditorViewModel(
         updateDraftState(_uiState.value.editState.copy(brightness = value.coerceIn(-1f, 1f)))
     }
 
+    fun resetBrightness() {
+        val current = _uiState.value.editState
+        if (abs(current.brightness) <= 0.0001f) return
+        commitNewState(current.copy(brightness = 0f))
+    }
+
     fun updateContrastLive(value: Float) {
         updateDraftState(_uiState.value.editState.copy(contrast = value.coerceIn(0.2f, 2.0f)))
+    }
+
+    fun resetContrast() {
+        val current = _uiState.value.editState
+        if (abs(current.contrast - 1f) <= 0.0001f) return
+        commitNewState(current.copy(contrast = 1f))
     }
 
     fun updateSaturationLive(value: Float) {
@@ -832,36 +861,82 @@ class PhotoEditorViewModel(
         val stateToRender = snapshot.editState
         val previewOriginal = snapshot.isPreviewingOriginal
         val applyCrop = snapshot.activeTab != PhotoToolTab.CROP
+        val maxRenderDimension = preferredMaxPreviewDimension()
+
+        if (previewOriginal) {
+            renderJob?.cancel()
+            _uiState.update {
+                it.copy(
+                    previewBitmap = base.asImageBitmap(),
+                    previewWidth = base.width,
+                    previewHeight = base.height,
+                )
+            }
+            return
+        }
+
+        val geometryKey = PreviewGeometryKey(
+            baseWidth = base.width,
+            baseHeight = base.height,
+            cropRect = if (applyCrop) stateToRender.cropRect else NormalizedCropRect(),
+            rotationQuarterTurns = stateToRender.rotationQuarterTurns,
+            straightenDegrees = stateToRender.straightenDegrees,
+            flipHorizontal = stateToRender.flipHorizontal,
+            resizeWidth = if (applyCrop) stateToRender.resizeWidth else null,
+            resizeHeight = if (applyCrop) stateToRender.resizeHeight else null,
+            applyCrop = applyCrop,
+            maxRenderDimension = maxRenderDimension,
+        )
+
+        // Reuse the cached geometry bitmap when only color adjustments (e.g. brightness/contrast) changed.
+        val cachedRendered = activeRenderedBitmap
+        val cachedImageBitmap = activeRenderedImageBitmap
+        if (renderedGeometryKey == geometryKey &&
+            cachedRendered != null &&
+            !cachedRendered.isRecycled &&
+            cachedImageBitmap != null
+        ) {
+            if (snapshot.previewBitmap !== cachedImageBitmap ||
+                snapshot.previewWidth != cachedRendered.width ||
+                snapshot.previewHeight != cachedRendered.height
+            ) {
+                _uiState.update {
+                    it.copy(
+                        previewBitmap = cachedImageBitmap,
+                        previewWidth = cachedRendered.width,
+                        previewHeight = cachedRendered.height,
+                    )
+                }
+            }
+            return
+        }
 
         renderJob?.cancel()
         renderJob = viewModelScope.launch {
-            if (previewOriginal) {
-                _uiState.update {
-                    it.copy(
-                        previewBitmap = base.asImageBitmap(),
-                        previewWidth = base.width,
-                        previewHeight = base.height,
-                    )
-                }
-                return@launch
-            }
-
             val rendered = photoEngine.renderPreviewBitmap(
                 basePreviewBitmap = base,
                 state = stateToRender,
                 applyCrop = applyCrop,
-                maxRenderDimension = preferredMaxPreviewDimension(),
+                maxRenderDimension = maxRenderDimension,
+                applyColorFilter = false,
             )
+            val imageBitmap = rendered.asImageBitmap()
             val previousRendered = activeRenderedBitmap
             activeRenderedBitmap = rendered
+            activeRenderedImageBitmap = imageBitmap
+            renderedGeometryKey = geometryKey
             _uiState.update {
                 it.copy(
-                    previewBitmap = rendered.asImageBitmap(),
+                    previewBitmap = imageBitmap,
                     previewWidth = rendered.width,
                     previewHeight = rendered.height,
                 )
             }
-            if (previousRendered != null && previousRendered !== rendered && previousRendered !== base) {
+            if (previousRendered != null &&
+                previousRendered !== rendered &&
+                previousRendered !== base &&
+                !previousRendered.isRecycled
+            ) {
                 previousRendered.recycle()
             }
         }
@@ -883,6 +958,8 @@ class PhotoEditorViewModel(
         activeRenderedBitmap?.let { if (it !== basePreviewBitmap && !it.isRecycled) it.recycle() }
         basePreviewBitmap?.let { if (!it.isRecycled) it.recycle() }
         activeRenderedBitmap = null
+        activeRenderedImageBitmap = null
         basePreviewBitmap = null
+        renderedGeometryKey = null
     }
 }
