@@ -8,7 +8,9 @@ enum class CropAspectPreset(
     val ratio: Float?,
 ) {
     FREE("Free", null),
+    ORIGINAL("Original", null),
     SQUARE_1_1("1:1", 1f),
+    RATIO_4_5("4:5", 4f / 5f),
     RATIO_4_3("4:3", 4f / 3f),
     RATIO_16_9("16:9", 16f / 9f),
     RATIO_3_4("3:4", 3f / 4f),
@@ -69,29 +71,36 @@ data class PhotoEditState(
     val rotationQuarterTurns: Int = 0,
     val straightenDegrees: Float = 0f,
     val flipHorizontal: Boolean = false,
+    val flipVertical: Boolean = false,
     val resizeWidth: Int? = null,
     val resizeHeight: Int? = null,
     val resizeLockAspect: Boolean = true,
     val brightness: Float = 0f,
     val contrast: Float = 1f,
     val saturation: Float = 1f,
+    val vibrance: Float = 0f,
     val warmth: Float = 0f,
     val tint: Float = 0f,
     val filter: PhotoFilterPreset = PhotoFilterPreset.NONE,
     val filterStrength: Float = 1f,
 ) {
+    val hasColorGradingAdjustments: Boolean
+        get() = kotlin.math.abs(warmth) > 0.005f ||
+            kotlin.math.abs(tint) > 0.005f ||
+            kotlin.math.abs(saturation - 1f) > 0.005f ||
+            kotlin.math.abs(vibrance) > 0.005f
+
     val hasVisualAdjustments: Boolean
         get() = !cropRect.isFullFrame ||
             (rotationQuarterTurns % 4) != 0 ||
             kotlin.math.abs(straightenDegrees) > 0.05f ||
             flipHorizontal ||
+            flipVertical ||
             resizeWidth != null ||
             resizeHeight != null ||
             kotlin.math.abs(brightness) > 0.005f ||
             kotlin.math.abs(contrast - 1f) > 0.005f ||
-            kotlin.math.abs(saturation - 1f) > 0.005f ||
-            kotlin.math.abs(warmth) > 0.005f ||
-            kotlin.math.abs(tint) > 0.005f ||
+            hasColorGradingAdjustments ||
             (filter != PhotoFilterPreset.NONE && filterStrength > 0.005f)
 
     fun resetEditsPreservingSource(): PhotoEditState = PhotoEditState(

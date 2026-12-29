@@ -559,6 +559,9 @@ class PhotoProcessingEngine(
             if (state.flipHorizontal) {
                 postScale(-1f, 1f)
             }
+            if (state.flipVertical) {
+                postScale(1f, -1f)
+            }
             if (kotlin.math.abs(state.straightenDegrees) > 0.05f) {
                 postRotate(state.straightenDegrees)
                 val coverScale = PhotoColorMath.straightenCoverScale(orientedW, orientedH, state.straightenDegrees)

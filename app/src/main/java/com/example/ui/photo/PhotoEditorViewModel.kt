@@ -98,6 +98,7 @@ class PhotoEditorViewModel(
         val rotationQuarterTurns: Int,
         val straightenDegrees: Float,
         val flipHorizontal: Boolean,
+        val flipVertical: Boolean,
         val resizeWidth: Int?,
         val resizeHeight: Int?,
         val applyCrop: Boolean,
@@ -417,6 +418,7 @@ class PhotoEditorViewModel(
                 rotationQuarterTurns = 0,
                 straightenDegrees = 0f,
                 flipHorizontal = false,
+                flipVertical = false,
             )
         )
     }
@@ -436,6 +438,11 @@ class PhotoEditorViewModel(
     fun toggleFlipHorizontal() {
         val current = _uiState.value.editState
         commitNewState(current.copy(flipHorizontal = !current.flipHorizontal))
+    }
+
+    fun toggleFlipVertical() {
+        val current = _uiState.value.editState
+        commitNewState(current.copy(flipVertical = !current.flipVertical))
     }
 
     fun updateStraightenLive(degrees: Float) {
@@ -488,27 +495,43 @@ class PhotoEditorViewModel(
         )
         if (croppedW <= 0 || croppedH <= 0) return
 
+        val inputError = PhotoColorMath.validateResizeDimensions(
+            width = width,
+            height = if (lockAspect && width != null && width != current.resizeWidth) null else height,
+            maxDimension = PhotoProcessingEngine.MAX_EXPORT_DIMENSION,
+        )
+        if (inputError != null) {
+            _uiState.update { it.copy(errorMessage = inputError) }
+            return
+        }
+
         val (finalW, finalH) = if (lockAspect) {
             when {
-                width != null && width != current.resizeWidth -> {
-                    val clampedW = width.coerceIn(16, PhotoProcessingEngine.MAX_EXPORT_DIMENSION)
-                    val proportionalH = (clampedW * (croppedH.toFloat() / croppedW)).roundToInt().coerceAtLeast(16)
-                    clampedW to proportionalH
+                width != null && (height == null || width != current.resizeWidth) -> {
+                    val proportionalH = (width * (croppedH.toFloat() / croppedW)).roundToInt()
+                    width to proportionalH
                 }
-                height != null && height != current.resizeHeight -> {
-                    val clampedH = height.coerceIn(16, PhotoProcessingEngine.MAX_EXPORT_DIMENSION)
-                    val proportionalW = (clampedH * (croppedW.toFloat() / croppedH)).roundToInt().coerceAtLeast(16)
-                    proportionalW to clampedH
+                height != null -> {
+                    val proportionalW = (height * (croppedW.toFloat() / croppedH)).roundToInt()
+                    proportionalW to height
                 }
-                else -> {
-                    width?.coerceIn(16, PhotoProcessingEngine.MAX_EXPORT_DIMENSION) to
-                        height?.coerceIn(16, PhotoProcessingEngine.MAX_EXPORT_DIMENSION)
-                }
+                else -> width to height
             }
         } else {
-            width?.coerceIn(16, PhotoProcessingEngine.MAX_EXPORT_DIMENSION) to
-                height?.coerceIn(16, PhotoProcessingEngine.MAX_EXPORT_DIMENSION)
+            width to height
         }
+
+        val outputError = PhotoColorMath.validateResizeDimensions(
+            width = finalW,
+            height = finalH,
+            maxDimension = PhotoProcessingEngine.MAX_EXPORT_DIMENSION,
+        )
+        if (outputError != null) {
+            _uiState.update { it.copy(errorMessage = outputError) }
+            return
+        }
+
+        _uiState.update { it.copy(errorMessage = null) }
         commitNewState(
             current.copy(
                 resizeWidth = finalW,
@@ -549,12 +572,53 @@ class PhotoEditorViewModel(
         updateDraftState(_uiState.value.editState.copy(saturation = value.coerceIn(0f, 2.0f)))
     }
 
+    fun resetSaturation() {
+        val current = _uiState.value.editState
+        if (abs(current.saturation - 1f) <= 0.0001f) return
+        commitNewState(current.copy(saturation = 1f))
+    }
+
+    fun updateVibranceLive(value: Float) {
+        updateDraftState(_uiState.value.editState.copy(vibrance = value.coerceIn(-1f, 1f)))
+    }
+
+    fun resetVibrance() {
+        val current = _uiState.value.editState
+        if (abs(current.vibrance) <= 0.0001f) return
+        commitNewState(current.copy(vibrance = 0f))
+    }
+
     fun updateWarmthLive(value: Float) {
         updateDraftState(_uiState.value.editState.copy(warmth = value.coerceIn(-1f, 1f)))
     }
 
+    fun resetWarmth() {
+        val current = _uiState.value.editState
+        if (abs(current.warmth) <= 0.0001f) return
+        commitNewState(current.copy(warmth = 0f))
+    }
+
     fun updateTintLive(value: Float) {
         updateDraftState(_uiState.value.editState.copy(tint = value.coerceIn(-1f, 1f)))
+    }
+
+    fun resetTint() {
+        val current = _uiState.value.editState
+        if (abs(current.tint) <= 0.0001f) return
+        commitNewState(current.copy(tint = 0f))
+    }
+
+    fun resetColorGrading() {
+        val current = _uiState.value.editState
+        if (!current.hasColorGradingAdjustments) return
+        commitNewState(
+            current.copy(
+                warmth = 0f,
+                tint = 0f,
+                saturation = 1f,
+                vibrance = 0f,
+            )
+        )
     }
 
     // --- Filters ---
@@ -882,6 +946,7 @@ class PhotoEditorViewModel(
             rotationQuarterTurns = stateToRender.rotationQuarterTurns,
             straightenDegrees = stateToRender.straightenDegrees,
             flipHorizontal = stateToRender.flipHorizontal,
+            flipVertical = stateToRender.flipVertical,
             resizeWidth = if (applyCrop) stateToRender.resizeWidth else null,
             resizeHeight = if (applyCrop) stateToRender.resizeHeight else null,
             applyCrop = applyCrop,

@@ -46,6 +46,13 @@
     <string name="photo_reset">Reset edits</string>
     <string name="photo_reset_brightness">Reset brightness</string>
     <string name="photo_reset_contrast">Reset contrast</string>
+    <string name="photo_reset_temperature">Reset temperature</string>
+    <string name="photo_reset_tint">Reset tint</string>
+    <string name="photo_reset_saturation">Reset saturation</string>
+    <string name="photo_reset_vibrance">Reset vibrance</string>
+    <string name="photo_reset_color_grading">Reset all color grading</string>
+    <string name="photo_flip_horizontal">Flip horizontal</string>
+    <string name="photo_flip_vertical">Flip vertical</string>
     <string name="photo_save">Save project</string>
     <string name="photo_export">Export</string>
     <string name="photo_compare_original">Original</string>

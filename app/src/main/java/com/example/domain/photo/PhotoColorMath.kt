@@ -16,6 +16,8 @@ import kotlin.math.sin
 object PhotoColorMath {
 
     private const val MIN_CROP_SIZE = 0.0625f
+    const val MIN_EXPORT_DIMENSION = 16
+    const val MAX_EXPORT_DIMENSION = 4096
 
     fun calculateInSampleSize(
         srcWidth: Int,
@@ -84,6 +86,84 @@ object PhotoColorMath {
                 aspectPreset = preset,
             )
         }
+    }
+
+    /**
+     * Resizes [rect] from a corner anchor while respecting [NormalizedCropRect.aspectPreset].
+     * [CropAspectPreset.FREE] resizes freely; [CropAspectPreset.ORIGINAL] locks to the oriented
+     * image ratio; all other presets lock to their explicit aspect ratio.
+     */
+    fun resizeCropRectForCornerDrag(
+        rect: NormalizedCropRect,
+        dx: Float,
+        dy: Float,
+        dragLeft: Boolean,
+        dragTop: Boolean,
+        orientedWidth: Int,
+        orientedHeight: Int,
+    ): NormalizedCropRect {
+        val rawLeft = if (dragLeft) rect.left + dx else rect.left
+        val rawTop = if (dragTop) rect.top + dy else rect.top
+        val rawRight = if (!dragLeft) rect.right + dx else rect.right
+        val rawBottom = if (!dragTop) rect.bottom + dy else rect.bottom
+
+        val imageRatio = if (orientedWidth > 0 && orientedHeight > 0) {
+            orientedWidth.toFloat() / orientedHeight.toFloat()
+        } else {
+            1f
+        }
+        val targetRatio = when (rect.aspectPreset) {
+            CropAspectPreset.FREE -> return clampCropRect(rawLeft, rawTop, rawRight, rawBottom, rect.aspectPreset)
+            CropAspectPreset.ORIGINAL -> imageRatio
+            else -> rect.aspectPreset.ratio ?: return clampCropRect(rawLeft, rawTop, rawRight, rawBottom, rect.aspectPreset)
+        }
+
+        // Convert target pixel aspect ratio into normalized (normW / normH) space.
+        val normAspect = (targetRatio / imageRatio).coerceAtLeast(0.05f)
+        val anchorX = if (dragLeft) rect.right else rect.left
+        val anchorY = if (dragTop) rect.bottom else rect.top
+        val maxW = (if (dragLeft) anchorX else 1f - anchorX).coerceAtLeast(MIN_CROP_SIZE)
+        val maxH = (if (dragTop) anchorY else 1f - anchorY).coerceAtLeast(MIN_CROP_SIZE)
+
+        val candidateW = (if (dragLeft) anchorX - rawLeft else rawRight - anchorX).coerceAtLeast(MIN_CROP_SIZE)
+        val candidateH = (if (dragTop) anchorY - rawTop else rawBottom - anchorY).coerceAtLeast(MIN_CROP_SIZE)
+
+        val useWidth = abs(dx) >= abs(dy)
+        var newW = if (useWidth) candidateW else candidateH * normAspect
+        var newH = newW / normAspect
+
+        // Clamp within available bounds while preserving aspect ratio.
+        val minW = maxOf(MIN_CROP_SIZE, MIN_CROP_SIZE * normAspect)
+        val minH = maxOf(MIN_CROP_SIZE, MIN_CROP_SIZE / normAspect)
+        if (newW < minW) {
+            newW = minW
+            newH = newW / normAspect
+        }
+        if (newH < minH) {
+            newH = minH
+            newW = newH * normAspect
+        }
+        if (newW > maxW) {
+            newW = maxW
+            newH = newW / normAspect
+        }
+        if (newH > maxH) {
+            newH = maxH
+            newW = newH * normAspect
+        }
+
+        val finalLeft = if (dragLeft) anchorX - newW else anchorX
+        val finalRight = if (dragLeft) anchorX else anchorX + newW
+        val finalTop = if (dragTop) anchorY - newH else anchorY
+        val finalBottom = if (dragTop) anchorY else anchorY + newH
+
+        return NormalizedCropRect(
+            left = finalLeft.coerceIn(0f, 1f),
+            top = finalTop.coerceIn(0f, 1f),
+            right = finalRight.coerceIn(0f, 1f),
+            bottom = finalBottom.coerceIn(0f, 1f),
+            aspectPreset = rect.aspectPreset,
+        )
     }
 
     fun computeOrientedDimensions(
@@ -155,6 +235,36 @@ object PhotoColorMath {
     }
 
     /**
+     * Estimates uncompressed ARGB_8888 bitmap allocation footprint in megabytes.
+     */
+    fun estimateArgbMemoryMb(width: Int, height: Int): Float {
+        if (width <= 0 || height <= 0) return 0f
+        return (width.toLong() * height.toLong() * 4L) / (1024f * 1024f)
+    }
+
+    /**
+     * Validates user-entered resize dimensions to prevent invalid sizes or excessive memory usage.
+     * Returns an error message string when invalid, or null when safe to apply.
+     */
+    fun validateResizeDimensions(
+        width: Int?,
+        height: Int?,
+        minDimension: Int = MIN_EXPORT_DIMENSION,
+        maxDimension: Int = MAX_EXPORT_DIMENSION,
+    ): String? {
+        if (width == null && height == null) return "Enter a valid width or height."
+        if (width != null) {
+            if (width < minDimension) return "Width must be at least ${minDimension}px."
+            if (width > maxDimension) return "Width cannot exceed ${maxDimension}px to keep memory safe."
+        }
+        if (height != null) {
+            if (height < minDimension) return "Height must be at least ${minDimension}px."
+            if (height > maxDimension) return "Height cannot exceed ${maxDimension}px to keep memory safe."
+        }
+        return null
+    }
+
+    /**
      * Computes a 4x5 row-major RGBA ColorMatrix array combining:
      * 1. Contrast & Brightness
      * 2. Saturation
@@ -168,6 +278,12 @@ object PhotoColorMath {
         val sat = state.saturation.coerceIn(0f, 2.5f)
         if (abs(sat - 1f) > 0.001f) {
             matrix = multiplyMatrices(saturationMatrix(sat), matrix)
+        }
+
+        // 1b. Vibrance (neutral-preserving chroma boost weighted toward blues/greens to protect skin tones)
+        val vib = state.vibrance.coerceIn(-1f, 1f)
+        if (abs(vib) > 0.001f) {
+            matrix = multiplyMatrices(vibranceMatrix(vib), matrix)
         }
 
         // 2. Contrast & Brightness
@@ -270,6 +386,26 @@ object PhotoColorMath {
             r + sat, g, b, 0f, 0f,
             r, g + sat, b, 0f, 0f,
             r, g, b + sat, 0f, 0f,
+            0f, 0f, 0f, 1f, 0f,
+        )
+    }
+
+    /**
+     * Neutral-preserving vibrance matrix (every RGB row sums to 1.0f so grays/whites stay neutral)
+     * that applies stronger chroma gain to blue/green than red to reduce skin-tone oversaturation.
+     */
+    fun vibranceMatrix(vibrance: Float): FloatArray {
+        val v = vibrance.coerceIn(-1f, 1f)
+        val sR = (1f + v * 0.28f).coerceIn(0.2f, 1.8f)
+        val sG = (1f + v * 0.48f).coerceIn(0.2f, 1.8f)
+        val sB = (1f + v * 0.52f).coerceIn(0.2f, 1.8f)
+        val invR = 1f - sR
+        val invG = 1f - sG
+        val invB = 1f - sB
+        return floatArrayOf(
+            0.213f * invR + sR, 0.715f * invR, 0.072f * invR, 0f, 0f,
+            0.213f * invG, 0.715f * invG + sG, 0.072f * invG, 0f, 0f,
+            0.213f * invB, 0.715f * invB, 0.072f * invB + sB, 0f, 0f,
             0f, 0f, 0f, 1f, 0f,
         )
     }

@@ -65,6 +65,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -251,6 +252,7 @@ internal fun PhotoPreviewStage(
                             editState.brightness,
                             editState.contrast,
                             editState.saturation,
+                            editState.vibrance,
                             editState.warmth,
                             editState.tint,
                             editState.filter,
@@ -259,6 +261,7 @@ internal fun PhotoPreviewStage(
                             val hasColorAdjustment = abs(editState.brightness) > 0.001f ||
                                 abs(editState.contrast - 1f) > 0.001f ||
                                 abs(editState.saturation - 1f) > 0.001f ||
+                                abs(editState.vibrance) > 0.001f ||
                                 abs(editState.warmth) > 0.001f ||
                                 abs(editState.tint) > 0.001f ||
                                 (editState.filter != PhotoFilterPreset.NONE && editState.filterStrength > 0.001f)
@@ -286,6 +289,8 @@ internal fun PhotoPreviewStage(
                             if (state.activeTab == PhotoToolTab.CROP && !state.isPreviewingOriginal) {
                                 InteractiveCropOverlay(
                                     cropRect = state.editState.cropRect,
+                                    orientedWidth = bitmap.width,
+                                    orientedHeight = bitmap.height,
                                     accentColor = studioColors.photoAccent,
                                     onUpdateCrop = onUpdateCropLive,
                                     onDragEnd = onCommitDraft,
@@ -303,12 +308,16 @@ internal fun PhotoPreviewStage(
 @Composable
 private fun InteractiveCropOverlay(
     cropRect: NormalizedCropRect,
+    orientedWidth: Int,
+    orientedHeight: Int,
     accentColor: Color,
     onUpdateCrop: (NormalizedCropRect) -> Unit,
     onDragEnd: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val latestCrop by rememberUpdatedState(cropRect)
+    val latestOrientedW by rememberUpdatedState(orientedWidth)
+    val latestOrientedH by rememberUpdatedState(orientedHeight)
     var activeHandle by remember { mutableStateOf<CropDragHandle?>(null) }
 
     Canvas(
@@ -349,17 +358,17 @@ private fun InteractiveCropOverlay(
                         val dy = dragAmount.y / h
                         val c = latestCrop
                         val next = when (handle) {
-                            CropDragHandle.TOP_LEFT -> PhotoColorMath.clampCropRect(
-                                c.left + dx, c.top + dy, c.right, c.bottom, c.aspectPreset
+                            CropDragHandle.TOP_LEFT -> PhotoColorMath.resizeCropRectForCornerDrag(
+                                c, dx, dy, dragLeft = true, dragTop = true, latestOrientedW, latestOrientedH
                             )
-                            CropDragHandle.TOP_RIGHT -> PhotoColorMath.clampCropRect(
-                                c.left, c.top + dy, c.right + dx, c.bottom, c.aspectPreset
+                            CropDragHandle.TOP_RIGHT -> PhotoColorMath.resizeCropRectForCornerDrag(
+                                c, dx, dy, dragLeft = false, dragTop = true, latestOrientedW, latestOrientedH
                             )
-                            CropDragHandle.BOTTOM_LEFT -> PhotoColorMath.clampCropRect(
-                                c.left + dx, c.top, c.right, c.bottom + dy, c.aspectPreset
+                            CropDragHandle.BOTTOM_LEFT -> PhotoColorMath.resizeCropRectForCornerDrag(
+                                c, dx, dy, dragLeft = true, dragTop = false, latestOrientedW, latestOrientedH
                             )
-                            CropDragHandle.BOTTOM_RIGHT -> PhotoColorMath.clampCropRect(
-                                c.left, c.top, c.right + dx, c.bottom + dy, c.aspectPreset
+                            CropDragHandle.BOTTOM_RIGHT -> PhotoColorMath.resizeCropRectForCornerDrag(
+                                c, dx, dy, dragLeft = false, dragTop = false, latestOrientedW, latestOrientedH
                             )
                             CropDragHandle.MOVE_BOX -> {
                                 val boxW = c.right - c.left
@@ -603,6 +612,7 @@ internal fun CropAndTransformPanel(
     onRotateLeft: () -> Unit,
     onRotateRight: () -> Unit,
     onFlipHorizontal: () -> Unit,
+    onFlipVertical: () -> Unit = {},
     onStraightenLive: (Float) -> Unit,
     onCommitDraft: () -> Unit,
     onResetCrop: () -> Unit,
@@ -650,9 +660,27 @@ internal fun CropAndTransformPanel(
                 onClick = onFlipHorizontal,
                 modifier = Modifier.testTag("photo_flip_button"),
             ) {
-                Icon(Icons.Rounded.Flip, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(
+                    Icons.Rounded.Flip,
+                    contentDescription = stringResource(R.string.photo_flip_horizontal),
+                    modifier = Modifier.size(18.dp),
+                )
                 Spacer(Modifier.size(4.dp))
-                Text("Flip")
+                Text("Flip H")
+            }
+            FilledTonalButton(
+                onClick = onFlipVertical,
+                modifier = Modifier.testTag("photo_flip_vertical_button"),
+            ) {
+                Icon(
+                    Icons.Rounded.Flip,
+                    contentDescription = stringResource(R.string.photo_flip_vertical),
+                    modifier = Modifier
+                        .size(18.dp)
+                        .rotate(90f),
+                )
+                Spacer(Modifier.size(4.dp))
+                Text("Flip V")
             }
             OutlinedButton(
                 onClick = onResetCrop,
@@ -684,8 +712,14 @@ internal fun ColorAdjustmentsPanel(
     onContrastLive: (Float) -> Unit,
     onResetContrast: () -> Unit = {},
     onSaturationLive: (Float) -> Unit,
+    onResetSaturation: () -> Unit = {},
+    onVibranceLive: (Float) -> Unit = {},
+    onResetVibrance: () -> Unit = {},
     onWarmthLive: (Float) -> Unit,
+    onResetWarmth: () -> Unit = {},
     onTintLive: (Float) -> Unit,
+    onResetTint: () -> Unit = {},
+    onResetColorGrading: () -> Unit = {},
     onCommitDraft: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -715,23 +749,46 @@ internal fun ColorAdjustmentsPanel(
             resetContentDescription = stringResource(R.string.photo_reset_contrast),
             resetTestTag = "photo_reset_contrast_button",
         )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Color Grading",
+                style = MaterialTheme.typography.labelLarge,
+                color = LocalStudioColors.current.photoAccent,
+            )
+            TextButton(
+                onClick = onResetColorGrading,
+                enabled = editState.hasColorGradingAdjustments,
+                modifier = Modifier.testTag("photo_reset_color_grading_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.RestartAlt,
+                    contentDescription = stringResource(R.string.photo_reset_color_grading),
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.size(4.dp))
+                Text("Reset All")
+            }
+        }
+
         AdjustmentSliderRow(
-            label = "Saturation",
-            valueText = "${((editState.saturation - 1f) * 100f).roundToInt()}",
-            value = editState.saturation,
-            valueRange = 0f..2.0f,
-            onValueChange = onSaturationLive,
-            onValueChangeFinished = onCommitDraft,
-            testTag = "photo_slider_saturation",
-        )
-        AdjustmentSliderRow(
-            label = "Warmth",
+            label = "Temperature",
             valueText = "${(editState.warmth * 100f).roundToInt()}",
             value = editState.warmth,
             valueRange = -1f..1f,
             onValueChange = onWarmthLive,
             onValueChangeFinished = onCommitDraft,
             testTag = "photo_slider_warmth",
+            onReset = onResetWarmth,
+            isModified = abs(editState.warmth) > 0.005f,
+            resetContentDescription = stringResource(R.string.photo_reset_temperature),
+            resetTestTag = "photo_reset_temperature_button",
         )
         AdjustmentSliderRow(
             label = "Tint",
@@ -741,6 +798,36 @@ internal fun ColorAdjustmentsPanel(
             onValueChange = onTintLive,
             onValueChangeFinished = onCommitDraft,
             testTag = "photo_slider_tint",
+            onReset = onResetTint,
+            isModified = abs(editState.tint) > 0.005f,
+            resetContentDescription = stringResource(R.string.photo_reset_tint),
+            resetTestTag = "photo_reset_tint_button",
+        )
+        AdjustmentSliderRow(
+            label = "Saturation",
+            valueText = "${((editState.saturation - 1f) * 100f).roundToInt()}",
+            value = editState.saturation,
+            valueRange = 0f..2.0f,
+            onValueChange = onSaturationLive,
+            onValueChangeFinished = onCommitDraft,
+            testTag = "photo_slider_saturation",
+            onReset = onResetSaturation,
+            isModified = abs(editState.saturation - 1f) > 0.005f,
+            resetContentDescription = stringResource(R.string.photo_reset_saturation),
+            resetTestTag = "photo_reset_saturation_button",
+        )
+        AdjustmentSliderRow(
+            label = "Vibrance",
+            valueText = "${(editState.vibrance * 100f).roundToInt()}",
+            value = editState.vibrance,
+            valueRange = -1f..1f,
+            onValueChange = onVibranceLive,
+            onValueChangeFinished = onCommitDraft,
+            testTag = "photo_slider_vibrance",
+            onReset = onResetVibrance,
+            isModified = abs(editState.vibrance) > 0.005f,
+            resetContentDescription = stringResource(R.string.photo_reset_vibrance),
+            resetTestTag = "photo_reset_vibrance_button",
         )
     }
 }
@@ -840,20 +927,48 @@ internal fun ResizePanel(
     }
     var lockAspect by remember(editState.resizeLockAspect) { mutableStateOf(editState.resizeLockAspect) }
 
+    val (croppedW, croppedH) = remember(
+        editState.sourceWidth,
+        editState.sourceHeight,
+        editState.rotationQuarterTurns,
+        editState.cropRect,
+    ) {
+        PhotoColorMath.computeCroppedDimensions(editState.sourceWidth, editState.sourceHeight, editState)
+    }
+    val aspectRatio = remember(croppedW, croppedH, outputWidth, outputHeight) {
+        val baseW = croppedW.takeIf { it > 0 } ?: outputWidth.takeIf { it > 0 } ?: 1
+        val baseH = croppedH.takeIf { it > 0 } ?: outputHeight.takeIf { it > 0 } ?: 1
+        baseW.toFloat() / baseH.toFloat()
+    }
+
+    val parsedW = widthInput.toIntOrNull()
+    val parsedH = heightInput.toIntOrNull()
+    val validationError = remember(parsedW, parsedH) {
+        PhotoColorMath.validateResizeDimensions(parsedW, parsedH)
+    }
+    val estimatedRamMb = remember(parsedW, parsedH) {
+        if (parsedW != null && parsedH != null && validationError == null) {
+            PhotoColorMath.estimateArgbMemoryMb(parsedW, parsedH)
+        } else {
+            PhotoColorMath.estimateArgbMemoryMb(outputWidth, outputHeight)
+        }
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-            text = "Quick Scale & Export Bounds (Output: ${outputWidth}×${outputHeight} px)",
+            text = "Resolution Presets (Output: ${outputWidth}×${outputHeight} px · ~${"%.1f".format(estimatedRamMb)} MB RAM)",
             style = MaterialTheme.typography.labelLarge,
         )
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            FilledTonalButton(onClick = { onApplyScalePercent(100) }) { Text("100%") }
+            FilledTonalButton(onClick = { onApplyScalePercent(100) }) { Text("Original") }
             FilledTonalButton(onClick = { onApplyScalePercent(75) }) { Text("75%") }
             FilledTonalButton(onClick = { onApplyScalePercent(50) }) { Text("50%") }
-            FilledTonalButton(onClick = { onApplyMaxEdge(1920) }) { Text("1920px Max") }
-            FilledTonalButton(onClick = { onApplyMaxEdge(1080) }) { Text("1080px Max") }
+            FilledTonalButton(onClick = { onApplyMaxEdge(1280) }) { Text("720p (1280px)") }
+            FilledTonalButton(onClick = { onApplyMaxEdge(1920) }) { Text("1080p (1920px)") }
+            FilledTonalButton(onClick = { onApplyMaxEdge(3840) }) { Text("4K (3840px)") }
         }
 
         Row(
@@ -863,8 +978,18 @@ internal fun ResizePanel(
         ) {
             OutlinedTextField(
                 value = widthInput,
-                onValueChange = { widthInput = it.filter { ch -> ch.isDigit() } },
+                onValueChange = { raw ->
+                    val digits = raw.filter { ch -> ch.isDigit() }.take(5)
+                    widthInput = digits
+                    if (lockAspect) {
+                        val w = digits.toIntOrNull()
+                        if (w != null && w > 0) {
+                            heightInput = (w / aspectRatio).roundToInt().coerceAtLeast(1).toString()
+                        }
+                    }
+                },
                 label = { Text("Width (px)") },
+                isError = validationError?.startsWith("Width") == true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,
                 modifier = Modifier
@@ -873,14 +998,32 @@ internal fun ResizePanel(
             )
             OutlinedTextField(
                 value = heightInput,
-                onValueChange = { heightInput = it.filter { ch -> ch.isDigit() } },
+                onValueChange = { raw ->
+                    val digits = raw.filter { ch -> ch.isDigit() }.take(5)
+                    heightInput = digits
+                    if (lockAspect) {
+                        val h = digits.toIntOrNull()
+                        if (h != null && h > 0) {
+                            widthInput = (h * aspectRatio).roundToInt().coerceAtLeast(1).toString()
+                        }
+                    }
+                },
                 label = { Text("Height (px)") },
+                isError = validationError?.startsWith("Height") == true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,
-                enabled = !lockAspect,
                 modifier = Modifier
                     .weight(1f)
                     .testTag("photo_resize_height_input"),
+            )
+        }
+
+        if (validationError != null) {
+            Text(
+                text = "$validationError (Allowed: ${PhotoColorMath.MIN_EXPORT_DIMENSION}–${PhotoColorMath.MAX_EXPORT_DIMENSION}px)",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("photo_resize_error_text"),
             )
         }
 
@@ -898,7 +1041,15 @@ internal fun ResizePanel(
             }
             Switch(
                 checked = lockAspect,
-                onCheckedChange = { lockAspect = it },
+                onCheckedChange = { enabled ->
+                    lockAspect = enabled
+                    if (enabled) {
+                        val w = widthInput.toIntOrNull()
+                        if (w != null && w > 0) {
+                            heightInput = (w / aspectRatio).roundToInt().coerceAtLeast(1).toString()
+                        }
+                    }
+                },
                 modifier = Modifier.testTag("photo_resize_lock_switch"),
             )
         }
@@ -907,10 +1058,10 @@ internal fun ResizePanel(
             Button(
                 onClick = {
                     val w = widthInput.toIntOrNull()
-                    val h = if (lockAspect) null else heightInput.toIntOrNull()
+                    val h = heightInput.toIntOrNull()
                     onApplyCustom(w, h, lockAspect)
                 },
-                enabled = widthInput.toIntOrNull() != null,
+                enabled = validationError == null && parsedW != null && parsedH != null,
                 modifier = Modifier.testTag("photo_resize_apply_button"),
             ) {
                 Text("Apply Resize")

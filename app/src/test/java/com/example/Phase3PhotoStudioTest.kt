@@ -188,6 +188,89 @@ class Phase3PhotoStudioTest {
     }
 
     @Test
+    fun `crop presets include original and 4_5 with locked corner drag and vertical flip`() {
+        val original = PhotoColorMath.applyAspectPresetCrop(CropAspectPreset.ORIGINAL, 1600, 1200)
+        assertTrue(original.isFullFrame)
+        assertEquals(CropAspectPreset.ORIGINAL, original.aspectPreset)
+
+        val fourFive = PhotoColorMath.applyAspectPresetCrop(CropAspectPreset.RATIO_4_5, 1000, 1000)
+        assertEquals(0.8f, fourFive.widthFraction / fourFive.heightFraction, 0.005f)
+
+        val lockedSquare = PhotoColorMath.resizeCropRectForCornerDrag(
+            rect = NormalizedCropRect(0f, 0f, 1f, 1f, CropAspectPreset.SQUARE_1_1),
+            dx = -0.3f,
+            dy = -0.1f,
+            dragLeft = false,
+            dragTop = false,
+            orientedWidth = 1000,
+            orientedHeight = 1000,
+        )
+        assertEquals(lockedSquare.widthFraction, lockedSquare.heightFraction, 0.005f)
+        assertTrue(lockedSquare.right < 1f && lockedSquare.bottom < 1f)
+
+        val freeDrag = PhotoColorMath.resizeCropRectForCornerDrag(
+            rect = NormalizedCropRect(0f, 0f, 1f, 1f, CropAspectPreset.FREE),
+            dx = -0.4f,
+            dy = -0.1f,
+            dragLeft = false,
+            dragTop = false,
+            orientedWidth = 1000,
+            orientedHeight = 1000,
+        )
+        assertEquals(0.6f, freeDrag.right, 0.005f)
+        assertEquals(0.9f, freeDrag.bottom, 0.005f)
+
+        val flipped = PhotoEditState(flipVertical = true)
+        assertTrue(flipped.hasVisualAdjustments)
+        val encoded = json.encodeToString(flipped)
+        assertEquals(flipped, json.decodeFromString<PhotoEditState>(encoded))
+    }
+
+    @Test
+    fun `resize validation prevents invalid or excessive memory dimensions`() {
+        assertNotNull(PhotoColorMath.validateResizeDimensions(null, null))
+        assertNotNull(PhotoColorMath.validateResizeDimensions(8, 800))
+        assertNotNull(PhotoColorMath.validateResizeDimensions(800, 5000))
+        assertNull(PhotoColorMath.validateResizeDimensions(1920, 1080))
+        assertNull(PhotoColorMath.validateResizeDimensions(4096, 4096))
+
+        val ram1080p = PhotoColorMath.estimateArgbMemoryMb(1920, 1080)
+        assertTrue(ram1080p > 7f && ram1080p < 9f)
+    }
+
+    @Test
+    fun `vibrance preserves neutral gray balance and color grading resets cleanly`() {
+        val vibMatrix = PhotoColorMath.vibranceMatrix(0.8f)
+        // Each RGB row must sum to 1.0 so neutral gray/white stays neutral
+        assertEquals(1f, vibMatrix[0] + vibMatrix[1] + vibMatrix[2], 0.001f)
+        assertEquals(1f, vibMatrix[5] + vibMatrix[6] + vibMatrix[7], 0.001f)
+        assertEquals(1f, vibMatrix[10] + vibMatrix[11] + vibMatrix[12], 0.001f)
+        // Blue and green chroma gains exceed red chroma gain to reduce skin-tone oversaturation
+        val redChromaGain = (vibMatrix[0] - 0.213f) / (1f - 0.213f)
+        val greenChromaGain = (vibMatrix[6] - 0.715f) / (1f - 0.715f)
+        val blueChromaGain = (vibMatrix[12] - 0.072f) / (1f - 0.072f)
+        assertTrue(blueChromaGain > redChromaGain)
+        assertTrue(greenChromaGain > redChromaGain)
+
+        val defaultWithZeroVib = PhotoColorMath.buildColorMatrix(PhotoEditState(vibrance = 0f))
+        assertEquals(1f, defaultWithZeroVib[0], 0.001f)
+
+        val graded = PhotoEditState(
+            brightness = 0.2f,
+            contrast = 1.3f,
+            warmth = 0.5f,
+            tint = -0.3f,
+            saturation = 1.4f,
+            vibrance = 0.6f,
+        )
+        assertTrue(graded.hasColorGradingAdjustments)
+        val afterResetAllColor = graded.copy(warmth = 0f, tint = 0f, saturation = 1f, vibrance = 0f)
+        assertFalse(afterResetAllColor.hasColorGradingAdjustments)
+        assertEquals(0.2f, afterResetAllColor.brightness, 0.001f)
+        assertEquals(1.3f, afterResetAllColor.contrast, 0.001f)
+    }
+
+    @Test
     fun `editing history supports reliable undo redo reset and clears redo on new edit`() {
         val initial = PhotoEditState(
             sourceAssetId = "asset-99",

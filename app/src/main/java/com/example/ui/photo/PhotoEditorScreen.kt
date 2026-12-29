@@ -512,6 +512,7 @@ private fun PhotoInspectorContainer(
                             onRotateLeft = viewModel::rotateLeft90,
                             onRotateRight = viewModel::rotateRight90,
                             onFlipHorizontal = viewModel::toggleFlipHorizontal,
+                            onFlipVertical = viewModel::toggleFlipVertical,
                             onStraightenLive = viewModel::updateStraightenLive,
                             onCommitDraft = viewModel::commitCurrentDraft,
                             onResetCrop = viewModel::resetCrop,
@@ -526,8 +527,14 @@ private fun PhotoInspectorContainer(
                             onContrastLive = viewModel::updateContrastLive,
                             onResetContrast = viewModel::resetContrast,
                             onSaturationLive = viewModel::updateSaturationLive,
+                            onResetSaturation = viewModel::resetSaturation,
+                            onVibranceLive = viewModel::updateVibranceLive,
+                            onResetVibrance = viewModel::resetVibrance,
                             onWarmthLive = viewModel::updateWarmthLive,
+                            onResetWarmth = viewModel::resetWarmth,
                             onTintLive = viewModel::updateTintLive,
+                            onResetTint = viewModel::resetTint,
+                            onResetColorGrading = viewModel::resetColorGrading,
                             onCommitDraft = viewModel::commitCurrentDraft,
                         )
                     }
