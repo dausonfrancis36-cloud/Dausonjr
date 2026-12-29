@@ -130,6 +130,7 @@ class PhotoEditorViewModel(
     private var useEffectSlotA: Boolean = true
     private var renderedEffectsKey: PreviewEffectsKey? = null
     private var activeEffectImageBitmap: ImageBitmap? = null
+    private var retiredBitmap: Bitmap? = null
     private var renderJob: Job? = null
     private var projectIdToLoad: String? = initialProjectId
     private var loadedSourceKey: String? = null
@@ -360,14 +361,17 @@ class PhotoEditorViewModel(
         val maxPreview = preferredMaxPreviewDimension()
         when (val decodeResult = photoEngine.loadPreviewBitmap(sourceUri, maxPreview, fallbackUriString)) {
             is PhotoDecodeResult.Success -> {
+                renderJob?.cancel()
                 val oldBase = basePreviewBitmap
-                basePreviewBitmap = decodeResult.previewBitmap
+                val oldRendered = activeRenderedBitmap
+                val newBase = decodeResult.previewBitmap
+                val newBaseImage = newBase.asImageBitmap()
+                basePreviewBitmap = newBase
+                activeRenderedBitmap = null
+                activeRenderedImageBitmap = null
                 renderedGeometryKey = null
                 renderedEffectsKey = null
                 activeEffectImageBitmap = null
-                if (oldBase != null && oldBase !== decodeResult.previewBitmap && !oldBase.isRecycled) {
-                    oldBase.recycle()
-                }
 
                 val hydratedState = state.copy(
                     sourceUri = decodeResult.resolvedUriString,
@@ -378,12 +382,19 @@ class PhotoEditorViewModel(
                 syncStateFromHistory(hasUnsaved = false)
                 _uiState.update {
                     it.copy(
+                        previewBitmap = newBaseImage,
+                        previewWidth = newBase.width,
+                        previewHeight = newBase.height,
                         isLoadingImage = false,
                         isSourceMissing = false,
                         isPreviewingOriginal = false,
                         statusMessage = "Loaded '${hydratedState.sourceDisplayName}' (${decodeResult.orientedSourceWidth}×${decodeResult.orientedSourceHeight}). Original file untouched.",
                     )
                 }
+                if (oldRendered !== oldBase) {
+                    retireBitmap(oldRendered)
+                }
+                retireBitmap(oldBase)
                 scheduleRender()
             }
             is PhotoDecodeResult.UnsupportedFormat -> {
@@ -1250,6 +1261,7 @@ class PhotoEditorViewModel(
         renderJob = viewModelScope.launch {
             val geometryBitmap: Bitmap
             val geometryImageBitmap: ImageBitmap
+            val previousRenderedToRetire: Bitmap?
             if (renderedGeometryKey == geometryKey &&
                 activeRenderedBitmap != null &&
                 !activeRenderedBitmap!!.isRecycled &&
@@ -1257,14 +1269,21 @@ class PhotoEditorViewModel(
             ) {
                 geometryBitmap = activeRenderedBitmap!!
                 geometryImageBitmap = activeRenderedImageBitmap!!
+                previousRenderedToRetire = null
             } else {
-                val rendered = photoEngine.renderPreviewBitmap(
-                    basePreviewBitmap = base,
-                    state = stateToRender,
-                    applyCrop = applyCrop,
-                    maxRenderDimension = maxRenderDimension,
-                    applyColorFilter = false,
-                )
+                val canReuseBase = isIdentityGeometry(stateToRender, applyCrop) &&
+                    maxOf(base.width, base.height) <= maxRenderDimension
+                val rendered = if (canReuseBase) {
+                    base
+                } else {
+                    photoEngine.renderPreviewBitmap(
+                        basePreviewBitmap = base,
+                        state = stateToRender,
+                        applyCrop = applyCrop,
+                        maxRenderDimension = maxRenderDimension,
+                        applyColorFilter = false,
+                    )
+                }
                 val imageBitmap = rendered.asImageBitmap()
                 val previousRendered = activeRenderedBitmap
                 activeRenderedBitmap = rendered
@@ -1274,13 +1293,18 @@ class PhotoEditorViewModel(
                 activeEffectImageBitmap = null
                 geometryBitmap = rendered
                 geometryImageBitmap = imageBitmap
-                if (previousRendered != null &&
-                    previousRendered !== rendered &&
-                    previousRendered !== base &&
-                    !previousRendered.isRecycled
-                ) {
-                    previousRendered.recycle()
+                if (!needsPixelEffects || effectsKey == null) {
+                    _uiState.update {
+                        it.copy(
+                            previewBitmap = geometryImageBitmap,
+                            previewWidth = geometryBitmap.width,
+                            previewHeight = geometryBitmap.height,
+                        )
+                    }
+                    retireBitmap(previousRendered)
+                    return@launch
                 }
+                previousRenderedToRetire = previousRendered
             }
 
             if (!needsPixelEffects || effectsKey == null) {
@@ -1291,6 +1315,7 @@ class PhotoEditorViewModel(
                         previewHeight = geometryBitmap.height,
                     )
                 }
+                retireBitmap(previousRenderedToRetire)
                 return@launch
             }
 
@@ -1314,6 +1339,7 @@ class PhotoEditorViewModel(
                     previewHeight = targetBitmap.height,
                 )
             }
+            retireBitmap(previousRenderedToRetire)
         }
     }
 
@@ -1351,13 +1377,52 @@ class PhotoEditorViewModel(
         }
     }
 
+    private fun isIdentityGeometry(state: PhotoEditState, applyCrop: Boolean): Boolean {
+        val normalizedTurns = ((state.rotationQuarterTurns % 4) + 4) % 4
+        if (normalizedTurns != 0) return false
+        if (abs(state.straightenDegrees) > 0.05f) return false
+        if (state.flipHorizontal || state.flipVertical) return false
+        if (applyCrop && !state.cropRect.isFullFrame) return false
+        if (applyCrop && (state.resizeWidth != null || state.resizeHeight != null)) return false
+        return true
+    }
+
+    private fun retireBitmap(candidate: Bitmap?) {
+        if (candidate == null || candidate.isRecycled) return
+        if (candidate === basePreviewBitmap ||
+            candidate === activeRenderedBitmap ||
+            candidate === effectBufferA ||
+            candidate === effectBufferB ||
+            candidate === retiredBitmap
+        ) {
+            return
+        }
+        val toRecycle = retiredBitmap
+        retiredBitmap = candidate
+        if (toRecycle != null &&
+            !toRecycle.isRecycled &&
+            toRecycle !== basePreviewBitmap &&
+            toRecycle !== activeRenderedBitmap &&
+            toRecycle !== effectBufferA &&
+            toRecycle !== effectBufferB
+        ) {
+            toRecycle.recycle()
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         renderJob?.cancel()
-        effectBufferA?.let { if (!it.isRecycled) it.recycle() }
-        effectBufferB?.let { if (!it.isRecycled) it.recycle() }
-        activeRenderedBitmap?.let { if (it !== basePreviewBitmap && !it.isRecycled) it.recycle() }
-        basePreviewBitmap?.let { if (!it.isRecycled) it.recycle() }
+        val toRecycle = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Bitmap, Boolean>())
+        listOfNotNull(
+            retiredBitmap,
+            effectBufferA,
+            effectBufferB,
+            activeRenderedBitmap,
+            basePreviewBitmap,
+        ).forEach { toRecycle.add(it) }
+        toRecycle.forEach { if (!it.isRecycled) it.recycle() }
+        retiredBitmap = null
         effectBufferA = null
         effectImageA = null
         effectBufferB = null

@@ -266,15 +266,15 @@ object PhotoPixelEffects {
         val useHalfBlur = blurLuma != null && maxOf(width, height) >= 256
         val bw = if (useHalfBlur) ((width + 1) / 2).coerceAtLeast(1) else width
         val bh = if (useHalfBlur) ((height + 1) / 2).coerceAtLeast(1) else height
-        val applyHsl = hslTables != null && hslTables.active
+        val activeHslTables = hslTables?.takeIf { it.active }
         val applyGrain = filmGrain > 0.005f
         val applyTexture = filmTexture > 0.005f
-        val channelCenters = if (applyHsl) {
+        val channelCenters = if (activeHslTables != null) {
             FloatArray(HslColorChannel.entries.size) { HslColorChannel.entries[it].centerHueDeg }
         } else {
             null
         }
-        val rgbScratch = if (applyHsl) FloatArray(3) else null
+        val rgbScratch = if (activeHslTables != null) FloatArray(3) else null
 
         for (localY in 0 until rowCount) {
             val y = startY + localY
@@ -337,25 +337,15 @@ object PhotoPixelEffects {
                     b = (b + delta).coerceIn(0f, 255f)
                 }
 
-                // 4. Optional inline 4x5 ColorMatrix (export single-pass parity with GPU preview)
-                if (colorMatrix != null) {
-                    val nr = colorMatrix[0] * r + colorMatrix[1] * g + colorMatrix[2] * b + colorMatrix[4]
-                    val ng = colorMatrix[5] * r + colorMatrix[6] * g + colorMatrix[7] * b + colorMatrix[9]
-                    val nb = colorMatrix[10] * r + colorMatrix[11] * g + colorMatrix[12] * b + colorMatrix[14]
-                    r = nr.coerceIn(0f, 255f)
-                    g = ng.coerceIn(0f, 255f)
-                    b = nb.coerceIn(0f, 255f)
-                }
-
-                // 5. 8-channel HSL Color Mixer (skips neutral grays cleanly with zero allocation)
-                if (applyHsl && hslTables != null && channelCenters != null && rgbScratch != null) {
-                    applyHslToRgb(r, g, b, hslTables, channelCenters, rgbScratch)
+                // 4. 8-channel HSL Color Mixer (skips neutral grays cleanly with zero allocation)
+                if (activeHslTables != null && channelCenters != null && rgbScratch != null) {
+                    applyHslToRgb(r, g, b, activeHslTables, channelCenters, rgbScratch)
                     r = rgbScratch[0]
                     g = rgbScratch[1]
                     b = rgbScratch[2]
                 }
 
-                // 6. Film Grain & subtle analog Film Texture (deterministic dual-octave luminance grain)
+                // 5. Film Grain & subtle analog Film Texture (deterministic dual-octave luminance grain)
                 if (applyGrain || applyTexture) {
                     val curLNorm = ((r * 0.299f + g * 0.587f + b * 0.114f) / 255f).coerceIn(0f, 1f)
                     val grainMask = 0.35f + 0.65f * (4f * curLNorm * (1f - curLNorm))
@@ -377,6 +367,16 @@ object PhotoPixelEffects {
                         g = (g + grainDelta).coerceIn(0f, 255f)
                         b = (b + grainDelta).coerceIn(0f, 255f)
                     }
+                }
+
+                // 6. Optional inline 4x5 ColorMatrix (applied last to match GPU preview ColorFilter order)
+                if (colorMatrix != null) {
+                    val nr = colorMatrix[0] * r + colorMatrix[1] * g + colorMatrix[2] * b + colorMatrix[4]
+                    val ng = colorMatrix[5] * r + colorMatrix[6] * g + colorMatrix[7] * b + colorMatrix[9]
+                    val nb = colorMatrix[10] * r + colorMatrix[11] * g + colorMatrix[12] * b + colorMatrix[14]
+                    r = nr.coerceIn(0f, 255f)
+                    g = ng.coerceIn(0f, 255f)
+                    b = nb.coerceIn(0f, 255f)
                 }
 
                 stripPixels[stripIdx] =

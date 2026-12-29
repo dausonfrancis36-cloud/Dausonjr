@@ -380,7 +380,7 @@ fun PhotoEditorScreen(
                         onUpdateCropLive = viewModel::updateCropLive,
                         onCommitDraft = viewModel::commitCurrentDraft,
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(if (hasPhoto) 1.2f else 1f)
                             .fillMaxWidth(),
                     )
 
@@ -392,7 +392,13 @@ fun PhotoEditorScreen(
                         upcomingPhotoCount = upcomingPhotoCount,
                         viewModel = viewModel,
                         onPickPhotoPicker = launchPicker,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = if (hasPhoto) {
+                            Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        } else {
+                            Modifier.fillMaxWidth()
+                        },
                     )
                 }
             }
@@ -443,9 +449,7 @@ private fun PhotoInspectorContainer(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(
-            modifier = Modifier
-                .padding(12.dp)
-                .verticalScroll(rememberScrollState()),
+            modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
@@ -489,6 +493,17 @@ private fun PhotoInspectorContainer(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+            Column(
+                modifier = if (hasPhoto) {
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                } else {
+                    Modifier.fillMaxWidth()
+                },
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
             if (!hasPhoto) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -613,6 +628,7 @@ private fun PhotoInspectorContainer(
                         containerColor = LocalStudioColors.current.photoContainer,
                     )
                 }
+            }
             }
         }
     }

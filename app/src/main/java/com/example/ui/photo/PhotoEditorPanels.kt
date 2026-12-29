@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -239,14 +240,18 @@ internal fun PhotoPreviewStage(
                     ) {
                         val imgRatio = (bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1).toFloat())
                             .coerceIn(0.15f, 6f)
-                        val boxRatio = (maxWidth / maxHeight).coerceIn(0.15f, 6f)
+                        val boxRatio = if (maxHeight > 0.dp && maxWidth > 0.dp) {
+                            (maxWidth / maxHeight).coerceIn(0.15f, 6f)
+                        } else {
+                            imgRatio
+                        }
                         val frameModifier = if (imgRatio > boxRatio) {
                             Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(imgRatio)
                         } else {
                             Modifier
-                                .fillMaxSize()
+                                .fillMaxHeight()
                                 .aspectRatio(imgRatio, matchHeightConstraintsFirst = true)
                         }
 
