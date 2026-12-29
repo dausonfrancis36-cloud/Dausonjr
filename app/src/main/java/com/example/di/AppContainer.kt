@@ -8,6 +8,7 @@ import com.example.data.local.storage.LocalStorageManager
 import com.example.data.photo.PhotoProcessingEngine
 import com.example.data.repository.MediaLibraryRepository
 import com.example.data.repository.ProjectRepository
+import com.example.data.video.VideoTrimEngine
 
 /**
  * Lightweight manual dependency container scoped to the Application lifecycle.
@@ -39,5 +40,8 @@ class AppContainer(context: Context) {
     }
     val photoProcessingEngine: PhotoProcessingEngine by lazy {
         PhotoProcessingEngine(appContext)
+    }
+    val videoTrimEngine: VideoTrimEngine by lazy {
+        VideoTrimEngine(appContext)
     }
 }

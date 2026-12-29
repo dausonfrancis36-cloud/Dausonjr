@@ -59,6 +59,8 @@ import com.example.ui.settings.SettingsScreen
 import com.example.ui.settings.SettingsViewModel
 import com.example.ui.studio.StudioWorkspaceScreen
 import com.example.ui.studio.StudioWorkspaceViewModel
+import com.example.ui.video.VideoTrimScreen
+import com.example.ui.video.VideoTrimViewModel
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -72,6 +74,11 @@ data class StudiosRoute(
 
 @Serializable
 data class PhotoEditorRoute(
+    val projectId: String? = null,
+)
+
+@Serializable
+data class VideoTrimRoute(
     val projectId: String? = null,
 )
 
@@ -122,7 +129,8 @@ fun DausonAppRoot(
             route = StudiosRoute(),
             isMatch = {
                 it?.hasRoute<StudiosRoute>() == true ||
-                    it?.hasRoute<PhotoEditorRoute>() == true
+                    it?.hasRoute<PhotoEditorRoute>() == true ||
+                    it?.hasRoute<VideoTrimRoute>() == true
             },
         ),
         TopLevelDestination(
@@ -310,6 +318,11 @@ fun DausonAppRoot(
                                     launchSingleTop = true
                                 }
                             },
+                            onOpenVideoTrimmer = { projectId ->
+                                navController.navigate(VideoTrimRoute(projectId = projectId)) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onCreateProject = workspaceViewModel::createProjectAndOpen,
                             onImportAndLinkMedia = workspaceViewModel::importAndLinkMedia,
                             onLinkExistingAsset = workspaceViewModel::linkExistingAsset,
@@ -341,6 +354,28 @@ fun DausonAppRoot(
                             onOpenModeSelection = {
                                 navController.navigate(ModeSelectionRoute) {
                                     launchSingleTop = true
+                                }
+                            },
+                        )
+                    }
+
+                    composable<VideoTrimRoute> { entry ->
+                        val args = entry.toRoute<VideoTrimRoute>()
+                        val videoTrimViewModel: VideoTrimViewModel = viewModel(
+                            key = "video_trim_${args.projectId ?: "new"}",
+                            factory = DausonViewModelFactory(
+                                container = appContainer,
+                                initialProjectId = args.projectId,
+                                initialStudioType = StudioType.VIDEO,
+                            ),
+                        )
+                        val state by videoTrimViewModel.uiState.collectAsStateWithLifecycle()
+                        VideoTrimScreen(
+                            state = state,
+                            viewModel = videoTrimViewModel,
+                            onNavigateBack = {
+                                if (!navController.popBackStack()) {
+                                    navigateTopLevel(HomeRoute)
                                 }
                             },
                         )

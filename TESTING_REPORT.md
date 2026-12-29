@@ -12,5 +12,6 @@ Verification levels are tracked strictly as: **Implemented**, **Built successful
 | `FeatureGateTest` (3 JVM tests) | **Unit tested (3/3 Passed)** | Verified cumulative mode inclusion and 6GB balanced-tier warning rules. |
 | `ProjectManifestAndFormattingTest` (4 JVM tests) | **Unit tested (4/4 Passed)** | Verified versioned `ProjectManifest` JSON round-trip, forward-compatibility with unknown fields, and formatters. |
 | `ExampleUnitTest` (1 JVM test) | **Unit tested (1/1 Passed)** | Template baseline JVM check. |
-| `DausonPhase1RobolectricTest` / `ExampleRobolectricTest` | **Blocked in offline container** | Compiles cleanly; fails at runtime in `MavenArtifactFetcher` when Robolectric attempts HTTP download of `android-all-instrumented` for SDK 36. |
+| `DausonPhase1RobolectricTest` (4 Robolectric tests) | **Unit tested (4/4 Passed)** | Verified branding, Room `ProjectRepository` manifest & rename flow, `AndroidDeviceCapabilityDetector`, and Compose `HomeScreen` + `ModeSelectorSheet` UI after switching `robolectric.dependency.repo.url` to Google's Maven Central mirror. |
+| `ExampleRobolectricTest` (1 Robolectric test) | **Unit tested (1/1 Passed)** | Verified Android `Context` string resolution under Robolectric SDK 36. |
 | Google Pixel 6a Hardware / Gallery Test | **Not yet performed** | No ADB or physical device connection available in build container. |

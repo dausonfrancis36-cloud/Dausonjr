@@ -64,7 +64,25 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all {
+        it.systemProperty(
+            "robolectric.dependency.repo.url",
+            providers.systemProperty("robolectric.dependency.repo.url")
+                .orElse("https://maven-central.storage-download.googleapis.com/maven2")
+                .get(),
+        )
+        it.systemProperty(
+            "robolectric.dependency.repo.id",
+            providers.systemProperty("robolectric.dependency.repo.id")
+                .orElse("gcsMavenCentral")
+                .get(),
+        )
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

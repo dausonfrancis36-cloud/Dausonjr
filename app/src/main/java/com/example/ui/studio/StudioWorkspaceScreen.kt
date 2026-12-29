@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Movie
@@ -93,6 +94,7 @@ fun StudioWorkspaceScreen(
     onSelectMode: (EditingMode) -> Unit,
     onOpenModeSelection: () -> Unit,
     onOpenPhotoEditor: (String?) -> Unit = {},
+    onOpenVideoTrimmer: (String?) -> Unit = {},
     onCreateProject: (
         name: String,
         studioType: StudioType,
@@ -311,6 +313,20 @@ fun StudioWorkspaceScreen(
                                         Text("Open Photo Editor")
                                     }
                                 }
+                                if (state.activeStudio == StudioType.VIDEO) {
+                                    FilledTonalButton(
+                                        onClick = { onOpenVideoTrimmer(null) },
+                                        modifier = Modifier.testTag("studio_open_video_trimmer_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentCut,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(modifier = Modifier.size(6.dp))
+                                        Text(stringResource(R.string.video_trim_action))
+                                    }
+                                }
                             }
                         }
                     }
@@ -418,6 +434,16 @@ fun StudioWorkspaceScreen(
                                     Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.size(6.dp))
                                     Text("Launch Photo Editor")
+                                }
+                            }
+                            if (activeProject.studioType == StudioType.VIDEO) {
+                                Button(
+                                    onClick = { onOpenVideoTrimmer(activeProject.id) },
+                                    modifier = Modifier.testTag("workspace_open_video_trimmer_button"),
+                                ) {
+                                    Icon(Icons.Rounded.ContentCut, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.size(6.dp))
+                                    Text(stringResource(R.string.video_trim_action))
                                 }
                             }
 

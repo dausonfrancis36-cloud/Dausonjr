@@ -1,7 +1,7 @@
 # Known Issues & Limitations — Dauson Studio
 
-1. **Robolectric Offline Artifact Fetch Failure (Environment):**
-   - `DausonPhase1RobolectricTest` and `ExampleRobolectricTest` fail at test runtime in the offline build container with `MavenArtifactFetcher` `IOException` because SDK 36 `android-all-instrumented` is not pre-cached and outbound HTTP is disabled.
+1. **Robolectric Maven Central Rate Limiting (Resolved):**
+   - `DausonPhase1RobolectricTest` and `ExampleRobolectricTest` previously failed in `MavenArtifactFetcher` due to HTTP 429 responses from `repo1.maven.org`. `app/build.gradle.kts` now configures `robolectric.dependency.repo.url` to `https://maven-central.storage-download.googleapis.com/maven2`, and all 5 Robolectric tests pass.
 2. **Physical Device / Pixel 6a Verification Pending:**
    - The execution environment does not expose ADB or direct emulator interaction; real Pixel 6a memory, thermal, and `MediaCodecList` behavior must be confirmed on device or via the streaming emulator.
 3. **Editing Engines Not Yet Implemented (Expected per Phase Roadmap):**

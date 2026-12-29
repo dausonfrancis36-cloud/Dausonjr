@@ -11,6 +11,7 @@ import com.example.ui.photo.PhotoEditorViewModel
 import com.example.ui.projects.ProjectsViewModel
 import com.example.ui.settings.SettingsViewModel
 import com.example.ui.studio.StudioWorkspaceViewModel
+import com.example.ui.video.VideoTrimViewModel
 
 class DausonViewModelFactory(
     private val container: AppContainer,
@@ -58,6 +59,14 @@ class DausonViewModelFactory(
             preferencesRepository = container.preferencesRepository,
             capabilityDetector = container.capabilityDetector,
             photoEngine = container.photoProcessingEngine,
+            initialProjectId = initialProjectId,
+        ) as T
+        modelClass.isAssignableFrom(VideoTrimViewModel::class.java) -> VideoTrimViewModel(
+            context = container.applicationContext,
+            projectRepository = container.projectRepository,
+            mediaLibraryRepository = container.mediaLibraryRepository,
+            preferencesRepository = container.preferencesRepository,
+            videoTrimEngine = container.videoTrimEngine,
             initialProjectId = initialProjectId,
         ) as T
         else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
