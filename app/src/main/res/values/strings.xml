@@ -86,9 +86,17 @@
     <string name="photo_save">Save project</string>
     <string name="photo_export">Export</string>
     <string name="photo_compare_original">Original</string>
-    <string name="video_trim_title">Video Trimmer</string>
-    <string name="video_trim_action">Trim Video</string>
-    <string name="video_trim_pick_video">Select Video</string>
-    <string name="video_trim_change_video">Change video</string>
+    <string name="video_trim_title">Video Studio</string>
+    <string name="video_trim_action">Open Video Editor</string>
+    <string name="video_trim_pick_video">Import Video</string>
+    <string name="video_trim_change_video">Add video</string>
     <string name="video_trim_export">Export</string>
+    <string name="video_action_import">Import</string>
+    <string name="video_action_trim">Trim</string>
+    <string name="video_action_split">Split</string>
+    <string name="video_action_delete">Delete</string>
+    <string name="video_action_preview_clip">Preview Clip</string>
+    <string name="video_delete_confirm_title">Delete Video Segment?</string>
+    <string name="video_delete_confirm_body">Remove \"%1$s\" (%2$s) from this timeline? Other clips and your original video file on device storage will not be deleted.</string>
+    <string name="video_cd_mode_badge">Current editing mode and device profile</string>
 </resources>

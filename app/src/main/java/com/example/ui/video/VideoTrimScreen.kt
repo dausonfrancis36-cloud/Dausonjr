@@ -82,10 +82,17 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.data.video.VideoMetadata
 import com.example.domain.model.MediaAsset
+import com.example.domain.video.VideoPlaybackMode
+import com.example.domain.video.VideoTimelineMath
+import com.example.domain.video.VideoTimelineSegment
 import com.example.domain.video.VideoTrimMath
+import com.example.ui.components.CapabilityWarningCard
+import com.example.ui.components.ModeSelectorSheet
 import com.example.ui.components.StudioBadge
 import com.example.ui.components.formatDuration
 import com.example.ui.components.formatFileSize
+import com.example.ui.components.modeAccentColor
+import com.example.ui.components.modeIcon
 import com.example.ui.theme.LocalStudioColors
 import kotlinx.coroutines.delay
 
@@ -106,8 +113,9 @@ fun VideoTrimScreen(
     }
 
     var showExportDialog by remember { mutableStateOf(false) }
+    var showModeSheet by remember { mutableStateOf(false) }
+    var trimPanelExpanded by remember { mutableStateOf(true) }
     var pendingSafName by remember { mutableStateOf("dauson_trimmed") }
-    var seekRequestMs by remember { mutableStateOf<Long?>(null) }
 
     LaunchedEffect(state.lastExportSuccess) {
         if (state.lastExportSuccess != null) {
@@ -118,14 +126,14 @@ fun VideoTrimScreen(
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
         onResult = { uri ->
-            if (uri != null) viewModel.selectVideo(uri) else viewModel.onSelectionCancelled()
+            if (uri != null) viewModel.importVideoToTimeline(uri) else viewModel.onSelectionCancelled()
         },
     )
 
     val safVideoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
         onResult = { uri ->
-            if (uri != null) viewModel.selectVideo(uri) else viewModel.onSelectionCancelled()
+            if (uri != null) viewModel.importVideoToTimeline(uri) else viewModel.onSelectionCancelled()
         },
     )
 
@@ -145,10 +153,11 @@ fun VideoTrimScreen(
         videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
     }
     val launchSafPicker = {
-        safVideoPicker.launch(arrayOf("video/mp4", "video/*"))
+        safVideoPicker.launch(arrayOf("video/*"))
     }
 
     val studioColors = LocalStudioColors.current
+    val modeColor = modeAccentColor(state.currentMode)
 
     Column(
         modifier = modifier
@@ -183,21 +192,36 @@ fun VideoTrimScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Row(
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        StudioBadge(
-                            text = "SINGLE-CLIP TRIM",
-                            accentColor = studioColors.videoAccent,
-                            containerColor = studioColors.videoContainer,
-                        )
-                        state.metadata?.let { meta ->
-                            Text(
-                                text = meta.resolutionLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        Surface(
+                            onClick = { showModeSheet = true },
+                            shape = MaterialTheme.shapes.extraSmall,
+                            color = modeColor.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, modeColor.copy(alpha = 0.45f)),
+                            modifier = Modifier.testTag("video_mode_selector_badge"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = modeIcon(state.currentMode),
+                                    contentDescription = stringResource(R.string.video_cd_mode_badge),
+                                    tint = modeColor,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = "${state.currentMode.title.uppercase()} · ${state.performanceProfile.label.uppercase()}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = modeColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
@@ -346,6 +370,8 @@ fun VideoTrimScreen(
                 .fillMaxWidth(),
         ) {
             val isWide = maxWidth >= 780.dp
+            val activeSegment = state.activeSegment
+            val selectedSegment = state.selectedSegment
 
             when {
                 state.isLoadingVideo -> {
@@ -370,12 +396,14 @@ fun VideoTrimScreen(
                     }
                 }
 
-                state.metadata == null -> {
+                activeSegment == null || selectedSegment == null -> {
                     EmptyVideoSelectionCard(
                         libraryVideos = state.libraryVideos,
                         onPickVideo = launchVideoPicker,
                         onPickFromFiles = launchSafPicker,
-                        onSelectLibraryVideo = viewModel::selectLibraryVideo,
+                        onSelectLibraryVideo = { asset ->
+                            viewModel.selectLibraryVideo(asset, appendToTimeline = false)
+                        },
                     )
                 }
 
@@ -384,82 +412,78 @@ fun VideoTrimScreen(
                         modifier = Modifier.fillMaxSize(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        VideoPreviewPlayerCard(
-                            metadata = state.metadata,
-                            trimStartMs = state.trimStartMs,
-                            trimEndMs = state.trimEndMs,
-                            currentPositionMs = state.currentPositionMs,
-                            isPlaying = state.isPlaying,
-                            seekRequestMs = seekRequestMs,
-                            onSeekConsumed = { seekRequestMs = null },
-                            onPositionChanged = viewModel::updatePlaybackPosition,
-                            onPlayingChanged = viewModel::setPlaying,
-                            onPlaybackError = viewModel::onPlaybackError,
-                            onJumpToStart = {
-                                viewModel.setPlaying(false)
-                                viewModel.updatePlaybackPosition(state.trimStartMs)
-                                seekRequestMs = state.trimStartMs
-                            },
-                            onJumpToEnd = {
-                                viewModel.setPlaying(false)
-                                viewModel.updatePlaybackPosition(state.trimEndMs)
-                                seekRequestMs = state.trimEndMs
-                            },
+                        Column(
                             modifier = Modifier
                                 .weight(1.25f)
-                                .fillMaxSize(),
-                        )
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            VideoPreviewPlayerCard(
+                                activeSegment = activeSegment,
+                                timelinePositionMs = state.timelinePositionMs,
+                                totalTimelineDurationMs = state.totalTimelineDurationMs,
+                                playbackMode = state.playbackMode,
+                                isPlaying = state.isPlaying,
+                                pollIntervalMs = state.performanceProfile.playbackPollIntervalMs,
+                                seekRequest = state.pendingSeekRequest,
+                                onSeekConsumed = viewModel::consumeSeekRequest,
+                                onPlayerProgress = viewModel::onPlayerProgress,
+                                onPlayingChanged = viewModel::setPlaying,
+                                onPlaybackError = viewModel::onPlaybackError,
+                                onJumpToStart = viewModel::jumpToSelectedClipStart,
+                                onJumpToEnd = viewModel::jumpToSelectedClipEnd,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
 
-                        VideoTrimControlsCard(
-                            state = state,
-                            onTrimRangeChange = { start, end ->
-                                val prevStart = state.trimStartMs
-                                val prevEnd = state.trimEndMs
-                                viewModel.setPlaying(false)
-                                viewModel.updateTrimRange(start, end)
-                                seekRequestMs = when {
-                                    start != prevStart -> start
-                                    end != prevEnd -> end
-                                    else -> null
-                                }
-                            },
-                            onNudgeStart = { delta ->
-                                viewModel.setPlaying(false)
-                                viewModel.nudgeTrimStart(delta)
-                                val total = state.metadata.durationMs
-                                val target = VideoTrimMath.clampTrimRange(
-                                    (state.trimStartMs + delta).coerceAtMost(
-                                        (state.trimEndMs - VideoTrimMath.MIN_TRIM_DURATION_MS).coerceAtLeast(0L)
-                                    ),
-                                    state.trimEndMs,
-                                    total,
-                                ).startMs
-                                seekRequestMs = target
-                            },
-                            onNudgeEnd = { delta ->
-                                viewModel.setPlaying(false)
-                                viewModel.nudgeTrimEnd(delta)
-                                val total = state.metadata.durationMs
-                                val target = VideoTrimMath.clampTrimRange(
-                                    state.trimStartMs,
-                                    (state.trimEndMs + delta).coerceAtLeast(
-                                        (state.trimStartMs + VideoTrimMath.MIN_TRIM_DURATION_MS).coerceAtMost(total)
-                                    ),
-                                    total,
-                                ).endMs
-                                seekRequestMs = target
-                            },
-                            onSetStartToCurrent = viewModel::setTrimStartToCurrent,
-                            onSetEndToCurrent = viewModel::setTrimEndToCurrent,
-                            onResetTrim = {
-                                viewModel.setPlaying(false)
-                                viewModel.resetTrimRange()
-                                seekRequestMs = 0L
-                            },
+                            VideoTimelineSection(
+                                segments = state.segments,
+                                selectedSegmentId = state.selectedSegmentId,
+                                timelinePositionMs = state.timelinePositionMs,
+                                totalDurationMs = state.totalTimelineDurationMs,
+                                isExporting = state.isExporting,
+                                trimPanelHighlighted = trimPanelExpanded,
+                                performanceProfile = state.performanceProfile,
+                                thumbnailStripLoader = viewModel.thumbnailStripLoader,
+                                onSelectSegment = viewModel::selectSegment,
+                                onSeekTimeline = { pos ->
+                                    viewModel.setPlaying(false)
+                                    viewModel.seekTimeline(pos)
+                                },
+                                onImportClip = launchVideoPicker,
+                                onFocusTrim = { trimPanelExpanded = true },
+                                onSplitAtPlayhead = viewModel::splitAtPlayhead,
+                                onRequestDeleteSelected = viewModel::requestDeleteSelectedSegment,
+                            )
+                        }
+
+                        Column(
                             modifier = Modifier
                                 .weight(1f)
                                 .verticalScroll(rememberScrollState()),
-                        )
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            VideoTrimControlsCard(
+                                state = state,
+                                selectedSegment = selectedSegment,
+                                clipIndex = state.selectedSegmentIndex,
+                                onTrimRangeChange = { start, end ->
+                                    viewModel.updateTrimRange(start, end)
+                                },
+                                onNudgeStart = viewModel::nudgeTrimStart,
+                                onNudgeEnd = viewModel::nudgeTrimEnd,
+                                onSetStartToCurrent = viewModel::setTrimStartToCurrent,
+                                onSetEndToCurrent = viewModel::setTrimEndToCurrent,
+                                onPreviewClip = viewModel::previewSelectedSegment,
+                                onResetTrim = viewModel::resetTrimRange,
+                                onPickFromFiles = launchSafPicker,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+
+                            state.modeWarnings.forEach { warning ->
+                                CapabilityWarningCard(warning = warning)
+                            }
+                        }
                     }
                 }
 
@@ -471,77 +495,64 @@ fun VideoTrimScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         VideoPreviewPlayerCard(
-                            metadata = state.metadata,
-                            trimStartMs = state.trimStartMs,
-                            trimEndMs = state.trimEndMs,
-                            currentPositionMs = state.currentPositionMs,
+                            activeSegment = activeSegment,
+                            timelinePositionMs = state.timelinePositionMs,
+                            totalTimelineDurationMs = state.totalTimelineDurationMs,
+                            playbackMode = state.playbackMode,
                             isPlaying = state.isPlaying,
-                            seekRequestMs = seekRequestMs,
-                            onSeekConsumed = { seekRequestMs = null },
-                            onPositionChanged = viewModel::updatePlaybackPosition,
+                            pollIntervalMs = state.performanceProfile.playbackPollIntervalMs,
+                            seekRequest = state.pendingSeekRequest,
+                            onSeekConsumed = viewModel::consumeSeekRequest,
+                            onPlayerProgress = viewModel::onPlayerProgress,
                             onPlayingChanged = viewModel::setPlaying,
                             onPlaybackError = viewModel::onPlaybackError,
-                            onJumpToStart = {
-                                viewModel.setPlaying(false)
-                                viewModel.updatePlaybackPosition(state.trimStartMs)
-                                seekRequestMs = state.trimStartMs
-                            },
-                            onJumpToEnd = {
-                                viewModel.setPlaying(false)
-                                viewModel.updatePlaybackPosition(state.trimEndMs)
-                                seekRequestMs = state.trimEndMs
-                            },
+                            onJumpToStart = viewModel::jumpToSelectedClipStart,
+                            onJumpToEnd = viewModel::jumpToSelectedClipEnd,
                             modifier = Modifier.fillMaxWidth(),
                         )
 
-                        VideoTrimControlsCard(
-                            state = state,
-                            onTrimRangeChange = { start, end ->
-                                val prevStart = state.trimStartMs
-                                val prevEnd = state.trimEndMs
+                        VideoTimelineSection(
+                            segments = state.segments,
+                            selectedSegmentId = state.selectedSegmentId,
+                            timelinePositionMs = state.timelinePositionMs,
+                            totalDurationMs = state.totalTimelineDurationMs,
+                            isExporting = state.isExporting,
+                            trimPanelHighlighted = trimPanelExpanded,
+                            performanceProfile = state.performanceProfile,
+                            thumbnailStripLoader = viewModel.thumbnailStripLoader,
+                            onSelectSegment = viewModel::selectSegment,
+                            onSeekTimeline = { pos ->
                                 viewModel.setPlaying(false)
-                                viewModel.updateTrimRange(start, end)
-                                seekRequestMs = when {
-                                    start != prevStart -> start
-                                    end != prevEnd -> end
-                                    else -> null
-                                }
+                                viewModel.seekTimeline(pos)
                             },
-                            onNudgeStart = { delta ->
-                                viewModel.setPlaying(false)
-                                viewModel.nudgeTrimStart(delta)
-                                val total = state.metadata.durationMs
-                                val target = VideoTrimMath.clampTrimRange(
-                                    (state.trimStartMs + delta).coerceAtMost(
-                                        (state.trimEndMs - VideoTrimMath.MIN_TRIM_DURATION_MS).coerceAtLeast(0L)
-                                    ),
-                                    state.trimEndMs,
-                                    total,
-                                ).startMs
-                                seekRequestMs = target
-                            },
-                            onNudgeEnd = { delta ->
-                                viewModel.setPlaying(false)
-                                viewModel.nudgeTrimEnd(delta)
-                                val total = state.metadata.durationMs
-                                val target = VideoTrimMath.clampTrimRange(
-                                    state.trimStartMs,
-                                    (state.trimEndMs + delta).coerceAtLeast(
-                                        (state.trimStartMs + VideoTrimMath.MIN_TRIM_DURATION_MS).coerceAtMost(total)
-                                    ),
-                                    total,
-                                ).endMs
-                                seekRequestMs = target
-                            },
-                            onSetStartToCurrent = viewModel::setTrimStartToCurrent,
-                            onSetEndToCurrent = viewModel::setTrimEndToCurrent,
-                            onResetTrim = {
-                                viewModel.setPlaying(false)
-                                viewModel.resetTrimRange()
-                                seekRequestMs = 0L
-                            },
-                            modifier = Modifier.fillMaxWidth(),
+                            onImportClip = launchVideoPicker,
+                            onFocusTrim = { trimPanelExpanded = true },
+                            onSplitAtPlayhead = viewModel::splitAtPlayhead,
+                            onRequestDeleteSelected = viewModel::requestDeleteSelectedSegment,
                         )
+
+                        if (trimPanelExpanded) {
+                            VideoTrimControlsCard(
+                                state = state,
+                                selectedSegment = selectedSegment,
+                                clipIndex = state.selectedSegmentIndex,
+                                onTrimRangeChange = { start, end ->
+                                    viewModel.updateTrimRange(start, end)
+                                },
+                                onNudgeStart = viewModel::nudgeTrimStart,
+                                onNudgeEnd = viewModel::nudgeTrimEnd,
+                                onSetStartToCurrent = viewModel::setTrimStartToCurrent,
+                                onSetEndToCurrent = viewModel::setTrimEndToCurrent,
+                                onPreviewClip = viewModel::previewSelectedSegment,
+                                onResetTrim = viewModel::resetTrimRange,
+                                onPickFromFiles = launchSafPicker,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+
+                        state.modeWarnings.forEach { warning ->
+                            CapabilityWarningCard(warning = warning)
+                        }
 
                         Spacer(modifier = Modifier.height(8.dp))
                     }
@@ -550,9 +561,32 @@ fun VideoTrimScreen(
         }
     }
 
+    // Delete Segment Confirmation Dialog
+    state.pendingDeleteSegment?.let { segmentToDelete ->
+        val idx = state.segments.indexOfFirst { it.id == segmentToDelete.id }
+        VideoDeleteSegmentDialog(
+            segment = segmentToDelete,
+            clipIndex = idx,
+            onDismiss = viewModel::cancelDeleteSegment,
+            onConfirmDelete = viewModel::confirmDeleteSegment,
+        )
+    }
+
+    // Mode Selector Sheet (Standard / Professional / Advanced)
+    if (showModeSheet) {
+        ModeSelectorSheet(
+            currentMode = state.currentMode,
+            capabilities = state.capabilities,
+            onSelectMode = viewModel::selectEditingMode,
+            onDismiss = { showModeSheet = false },
+            onOpenModeScreen = { showModeSheet = false },
+        )
+    }
+
+    // Existing Single-Clip Export Dialog (Preserved)
     if (showExportDialog && state.metadata != null) {
         VideoTrimExportDialog(
-            metadata = state.metadata,
+            metadata = state.metadata!!,
             trimStartMs = state.trimStartMs,
             trimEndMs = state.trimEndMs,
             isExporting = state.isExporting,
@@ -604,12 +638,12 @@ private fun EmptyVideoSelectionCard(
             )
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = "Select a Video to Trim",
+                text = "Import a Video to Start Editing",
                 style = MaterialTheme.typography.headlineSmall,
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Choose a local MP4/H.264/HEVC video to preview playback, set start and end trim points, and export a trimmed copy without modifying the original.",
+                text = "Select a local video from device storage to preview, trim, split into independent segments, or delete clips safely without altering your original file.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -639,7 +673,7 @@ private fun EmptyVideoSelectionCard(
             if (libraryVideos.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(24.dp))
                 Text(
-                    text = "Or pick from Shared Media Library",
+                    text = "Or import from Shared Media Library",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -692,14 +726,15 @@ private fun EmptyVideoSelectionCard(
 
 @Composable
 private fun VideoPreviewPlayerCard(
-    metadata: VideoMetadata,
-    trimStartMs: Long,
-    trimEndMs: Long,
-    currentPositionMs: Long,
+    activeSegment: VideoTimelineSegment,
+    timelinePositionMs: Long,
+    totalTimelineDurationMs: Long,
+    playbackMode: VideoPlaybackMode,
     isPlaying: Boolean,
-    seekRequestMs: Long?,
-    onSeekConsumed: () -> Unit,
-    onPositionChanged: (Long) -> Unit,
+    pollIntervalMs: Long,
+    seekRequest: VideoSeekRequest?,
+    onSeekConsumed: (Long) -> Unit,
+    onPlayerProgress: (segmentId: String, sourcePositionMs: Long) -> Unit,
     onPlayingChanged: (Boolean) -> Unit,
     onPlaybackError: (String) -> Unit,
     onJumpToStart: () -> Unit,
@@ -709,10 +744,10 @@ private fun VideoPreviewPlayerCard(
     val studioColors = LocalStudioColors.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
-    var isPrepared by remember(metadata.uriString) { mutableStateOf(false) }
-    var videoAspect by remember(metadata.uriString) {
-        val ratio = if (metadata.width > 0 && metadata.height > 0) {
-            (metadata.width.toFloat() / metadata.height.toFloat()).coerceIn(0.56f, 2.2f)
+    var isPrepared by remember(activeSegment.sourceUri) { mutableStateOf(false) }
+    var videoAspect by remember(activeSegment.sourceUri) {
+        val ratio = if (activeSegment.width > 0 && activeSegment.height > 0) {
+            (activeSegment.width.toFloat() / activeSegment.height.toFloat()).coerceIn(0.56f, 2.2f)
         } else {
             16f / 9f
         }
@@ -724,8 +759,8 @@ private fun VideoPreviewPlayerCard(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 videoViewRef?.let { vv ->
-                    if (vv.isPlaying) {
-                        vv.pause()
+                    runCatching {
+                        if (vv.isPlaying) vv.pause()
                     }
                 }
                 onPlayingChanged(false)
@@ -745,43 +780,41 @@ private fun VideoPreviewPlayerCard(
         }
     }
 
-    // Apply explicit seek requests from trim sliders or jump controls
-    LaunchedEffect(seekRequestMs, isPrepared) {
-        val target = seekRequestMs ?: return@LaunchedEffect
-        val vv = videoViewRef
-        if (vv != null && isPrepared) {
-            runCatching { vv.seekTo(target.toInt()) }
-            onSeekConsumed()
+    // Apply explicit seek requests from timeline scrubber, trim sliders, split, delete, or jump controls
+    LaunchedEffect(seekRequest?.id, isPrepared, activeSegment.sourceUri) {
+        val req = seekRequest ?: return@LaunchedEffect
+        val vv = videoViewRef ?: return@LaunchedEffect
+        if (isPrepared && vv.tag == req.sourceUri) {
+            runCatching { vv.seekTo(req.sourcePositionMs.toInt()) }
+            onSeekConsumed(req.id)
         }
     }
 
-    // Drive play/pause on the VideoView and keep playback inside the trimmed window
-    LaunchedEffect(isPlaying, isPrepared, trimStartMs, trimEndMs) {
+    // Drive play/pause and synchronize multi-segment playback seamlessly
+    LaunchedEffect(
+        isPlaying,
+        isPrepared,
+        activeSegment.id,
+        activeSegment.sourceUri,
+        activeSegment.trimStartMs,
+        activeSegment.trimEndMs,
+        playbackMode,
+        pollIntervalMs,
+    ) {
         val vv = videoViewRef ?: return@LaunchedEffect
-        if (!isPrepared) return@LaunchedEffect
+        if (!isPrepared || vv.tag != activeSegment.sourceUri) return@LaunchedEffect
 
         if (isPlaying) {
-            val pos = runCatching { vv.currentPosition.toLong() }.getOrDefault(trimStartMs)
-            if (pos < trimStartMs || pos >= trimEndMs - 100L) {
-                runCatching { vv.seekTo(trimStartMs.toInt()) }
-                onPositionChanged(trimStartMs)
+            val pos = runCatching { vv.currentPosition.toLong() }.getOrDefault(activeSegment.trimStartMs)
+            if (pos < activeSegment.trimStartMs || pos >= activeSegment.trimEndMs - 60L) {
+                runCatching { vv.seekTo(activeSegment.trimStartMs.toInt()) }
             }
             runCatching { vv.start() }
 
             while (true) {
-                delay(100L)
-                val now = runCatching { vv.currentPosition.toLong() }.getOrDefault(trimStartMs)
-                if (now >= trimEndMs) {
-                    runCatching {
-                        vv.pause()
-                        vv.seekTo(trimStartMs.toInt())
-                    }
-                    onPositionChanged(trimStartMs)
-                    onPlayingChanged(false)
-                    break
-                } else {
-                    onPositionChanged(now)
-                }
+                delay(pollIntervalMs.coerceIn(50L, 250L))
+                val now = runCatching { vv.currentPosition.toLong() }.getOrDefault(activeSegment.trimStartMs)
+                onPlayerProgress(activeSegment.id, now)
             }
         } else {
             runCatching {
@@ -809,7 +842,7 @@ private fun VideoPreviewPlayerCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 190.dp, max = 320.dp)
+                    .heightIn(min = 180.dp, max = 300.dp)
                     .clip(MaterialTheme.shapes.medium)
                     .background(Color.Black),
                 contentAlignment = Alignment.Center,
@@ -825,12 +858,12 @@ private fun VideoPreviewPlayerCard(
                                 if (w > 0 && h > 0) {
                                     videoAspect = (w.toFloat() / h.toFloat()).coerceIn(0.56f, 2.2f)
                                 }
-                                runCatching { seekTo(trimStartMs.toInt()) }
+                                val targetSeek = seekRequest?.takeIf { it.sourceUri == tag }?.sourcePositionMs
+                                    ?: activeSegment.trimStartMs
+                                runCatching { seekTo(targetSeek.toInt()) }
                             }
                             setOnCompletionListener {
-                                onPlayingChanged(false)
-                                runCatching { seekTo(trimStartMs.toInt()) }
-                                onPositionChanged(trimStartMs)
+                                onPlayerProgress(activeSegment.id, activeSegment.trimEndMs)
                             }
                             setOnErrorListener { _, what, extra ->
                                 isPrepared = false
@@ -842,10 +875,10 @@ private fun VideoPreviewPlayerCard(
                     },
                     update = { vv ->
                         videoViewRef = vv
-                        if (vv.tag != metadata.uriString) {
-                            vv.tag = metadata.uriString
+                        if (vv.tag != activeSegment.sourceUri) {
+                            vv.tag = activeSegment.sourceUri
                             isPrepared = false
-                            runCatching { vv.setVideoURI(Uri.parse(metadata.uriString)) }
+                            runCatching { vv.setVideoURI(Uri.parse(activeSegment.sourceUri)) }
                                 .onFailure { onPlaybackError(it.localizedMessage ?: "Unable to open video URI.") }
                         }
                     },
@@ -860,6 +893,23 @@ private fun VideoPreviewPlayerCard(
                         modifier = Modifier.size(32.dp),
                     )
                 }
+
+                if (playbackMode == VideoPlaybackMode.SELECTED_CLIP && isPlaying) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.7f),
+                        shape = MaterialTheme.shapes.extraSmall,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp),
+                    ) {
+                        Text(
+                            text = "TRIM PREVIEW",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = studioColors.videoAccent,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
             }
 
             // Playback Transport Bar
@@ -869,9 +919,10 @@ private fun VideoPreviewPlayerCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = VideoTrimMath.formatTrimTimestamp(currentPositionMs),
+                    text = VideoTrimMath.formatTrimTimestamp(timelinePositionMs),
                     style = MaterialTheme.typography.labelLarge,
                     color = studioColors.videoAccent,
+                    modifier = Modifier.testTag("video_playback_position_text"),
                 )
 
                 Row(
@@ -885,7 +936,7 @@ private fun VideoPreviewPlayerCard(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.SkipPrevious,
-                            contentDescription = "Jump to trim start",
+                            contentDescription = "Jump to clip start",
                         )
                     }
                     Surface(
@@ -899,7 +950,7 @@ private fun VideoPreviewPlayerCard(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = if (isPlaying) "Pause preview" else "Play trimmed preview",
+                                contentDescription = if (isPlaying) "Pause preview" else "Play timeline preview",
                                 tint = if (isPrepared) Color(0xFF0A0D14) else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(28.dp),
                             )
@@ -912,15 +963,16 @@ private fun VideoPreviewPlayerCard(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.SkipNext,
-                            contentDescription = "Jump to trim end",
+                            contentDescription = "Jump to clip end",
                         )
                     }
                 }
 
                 Text(
-                    text = VideoTrimMath.formatTrimTimestamp(metadata.durationMs),
+                    text = VideoTrimMath.formatTrimTimestamp(totalTimelineDurationMs),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("video_total_duration_text"),
                 )
             }
         }
@@ -931,23 +983,27 @@ private fun VideoPreviewPlayerCard(
 @Composable
 private fun VideoTrimControlsCard(
     state: VideoTrimUiState,
+    selectedSegment: VideoTimelineSegment,
+    clipIndex: Int,
     onTrimRangeChange: (Long, Long) -> Unit,
     onNudgeStart: (Long) -> Unit,
     onNudgeEnd: (Long) -> Unit,
     onSetStartToCurrent: () -> Unit,
     onSetEndToCurrent: () -> Unit,
+    onPreviewClip: () -> Unit,
     onResetTrim: () -> Unit,
+    onPickFromFiles: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val meta = state.metadata ?: return
     val studioColors = LocalStudioColors.current
-    val totalMs = meta.durationMs.coerceAtLeast(1L).toFloat()
+    val totalSourceMs = selectedSegment.sourceDurationMs.coerceAtLeast(1L).toFloat()
+    val clipTitle = if (clipIndex >= 0) VideoTimelineMath.segmentLabel(clipIndex) else "Selected Clip"
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         shape = MaterialTheme.shapes.large,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = modifier,
+        modifier = modifier.testTag("video_trim_controls_card"),
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -960,11 +1016,11 @@ private fun VideoTrimControlsCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Trim Range",
+                        text = "Trim $clipTitle",
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
-                        text = meta.displayName,
+                        text = selectedSegment.displayName,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -972,20 +1028,20 @@ private fun VideoTrimControlsCard(
                     )
                 }
                 StudioBadge(
-                    text = "CLIP ${VideoTrimMath.formatTrimTimestamp(state.selectedDurationMs)}",
+                    text = "CLIP ${VideoTrimMath.formatTrimTimestamp(selectedSegment.durationMs)}",
                     accentColor = studioColors.videoAccent,
                     containerColor = studioColors.videoContainer,
                 )
             }
 
-            // Range Slider for Start & End Trim
+            // Range Slider for Start & End Trim on selected segment
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 RangeSlider(
-                    value = state.trimStartMs.toFloat().coerceIn(0f, totalMs)..state.trimEndMs.toFloat().coerceIn(0f, totalMs),
+                    value = selectedSegment.trimStartMs.toFloat().coerceIn(0f, totalSourceMs)..selectedSegment.trimEndMs.toFloat().coerceIn(0f, totalSourceMs),
                     onValueChange = { range ->
                         onTrimRangeChange(range.start.toLong(), range.endInclusive.toLong())
                     },
-                    valueRange = 0f..totalMs,
+                    valueRange = 0f..totalSourceMs,
                     enabled = !state.isExporting,
                     colors = SliderDefaults.colors(
                         thumbColor = studioColors.videoAccent,
@@ -1000,14 +1056,16 @@ private fun VideoTrimControlsCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "Start: ${VideoTrimMath.formatTrimTimestamp(state.trimStartMs)}",
+                        text = "Start: ${VideoTrimMath.formatTrimTimestamp(selectedSegment.trimStartMs)}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.testTag("video_trim_start_label"),
                     )
                     Text(
-                        text = "End: ${VideoTrimMath.formatTrimTimestamp(state.trimEndMs)}",
+                        text = "End: ${VideoTrimMath.formatTrimTimestamp(selectedSegment.trimEndMs)}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.testTag("video_trim_end_label"),
                     )
                 }
             }
@@ -1019,7 +1077,7 @@ private fun VideoTrimControlsCard(
             ) {
                 OutlinedButton(
                     onClick = { onNudgeStart(-1000L) },
-                    enabled = !state.isExporting && state.trimStartMs > 0L,
+                    enabled = !state.isExporting && selectedSegment.trimStartMs > 0L,
                     modifier = Modifier.testTag("video_trim_start_minus"),
                 ) {
                     Text("Start -1s")
@@ -1040,14 +1098,14 @@ private fun VideoTrimControlsCard(
                 }
                 OutlinedButton(
                     onClick = { onNudgeEnd(1000L) },
-                    enabled = !state.isExporting && state.trimEndMs < meta.durationMs,
+                    enabled = !state.isExporting && selectedSegment.trimEndMs < selectedSegment.sourceDurationMs,
                     modifier = Modifier.testTag("video_trim_end_plus"),
                 ) {
                     Text("End +1s")
                 }
             }
 
-            // Playhead Snap & Reset Row
+            // Playhead Snap, Trim Preview & Reset Row
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1066,18 +1124,36 @@ private fun VideoTrimControlsCard(
                 ) {
                     Text("Set End Here")
                 }
+                Button(
+                    onClick = onPreviewClip,
+                    enabled = !state.isExporting,
+                    modifier = Modifier.testTag("video_trim_preview_clip_button"),
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.size(4.dp))
+                    Text(stringResource(R.string.video_action_preview_clip))
+                }
                 TextButton(
                     onClick = onResetTrim,
-                    enabled = !state.isExporting && state.hasTrimChanged,
+                    enabled = !state.isExporting && selectedSegment.isTrimmed,
                     modifier = Modifier.testTag("video_trim_reset_button"),
                 ) {
                     Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.size(4.dp))
                     Text("Reset")
                 }
+                TextButton(
+                    onClick = onPickFromFiles,
+                    enabled = !state.isExporting,
+                    modifier = Modifier.testTag("video_import_files_button"),
+                ) {
+                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.size(4.dp))
+                    Text("Browse Files")
+                }
             }
 
-            // Metadata & Keyframe-Trim Honesty Note
+            // Source Clip Metadata & Non-Destructive Notice
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 shape = MaterialTheme.shapes.small,
@@ -1089,10 +1165,11 @@ private fun VideoTrimControlsCard(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     val infoLine = listOfNotNull(
-                        meta.resolutionLabel,
-                        meta.videoMimeType.removePrefix("video/").uppercase().takeIf { it.isNotBlank() },
-                        if (meta.hasAudioTrack) "Audio included" else "Video only",
-                        meta.fileSizeBytes.takeIf { it > 0L }?.let { formatFileSize(it) },
+                        selectedSegment.resolutionLabel,
+                        selectedSegment.videoMimeType.removePrefix("video/").uppercase().takeIf { it.isNotBlank() },
+                        if (selectedSegment.hasAudioTrack) "Audio included" else "Video only",
+                        selectedSegment.fileSizeBytes.takeIf { it > 0L }?.let { formatFileSize(it) },
+                        "Source ${VideoTrimMath.formatTrimTimestamp(selectedSegment.sourceDurationMs)}",
                     ).joinToString(" · ")
                     Text(
                         text = infoLine,
@@ -1100,7 +1177,7 @@ private fun VideoTrimControlsCard(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "Fast lossless MP4 trim preserves original quality with low CPU/RAM usage and snaps start cuts to the nearest prior keyframe.",
+                        text = "Non-destructive editing preserves your original source video. Splitting creates independent timeline segments without duplicating video files.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1128,7 +1205,7 @@ private fun VideoTrimExportDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isExporting) onDismiss() },
-        title = { Text("Export Trimmed Video") },
+        title = { Text("Export Trimmed Clip") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(

@@ -23,6 +23,7 @@ data class ProjectManifest(
     val useProxyMedia: Boolean = false,
     val notes: String = "",
     val photoState: PhotoEditState? = null,
+    val videoTimelineState: com.example.domain.video.VideoTimelineState? = null,
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 1

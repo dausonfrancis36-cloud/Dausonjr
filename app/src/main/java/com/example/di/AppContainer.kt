@@ -48,4 +48,7 @@ class AppContainer(context: Context) {
     val videoTrimEngine: VideoTrimEngine by lazy {
         VideoTrimEngine(appContext)
     }
+    val videoThumbnailStripLoader: com.example.data.video.VideoThumbnailStripLoader by lazy {
+        com.example.data.video.VideoThumbnailStripLoader(appContext)
+    }
 }

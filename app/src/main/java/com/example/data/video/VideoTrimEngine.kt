@@ -73,9 +73,16 @@ class VideoTrimEngine(
     suspend fun inspectVideo(uri: Uri): VideoLoadResult = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         val declaredMime = runCatching { resolver.getType(uri)?.lowercase() }.getOrNull()
-        if (declaredMime != null && !declaredMime.startsWith("video/") && declaredMime != "application/octet-stream") {
+        val hasSupportedExtension = uri.lastPathSegment?.lowercase()?.let { path ->
+            COMMON_VIDEO_EXTENSIONS.any { ext -> path.endsWith(ext) }
+        } == true
+        if (declaredMime != null &&
+            !declaredMime.startsWith("video/") &&
+            declaredMime != "application/octet-stream" &&
+            !hasSupportedExtension
+        ) {
             return@withContext VideoLoadResult.Failure(
-                "Selected file is not a video ($declaredMime). Please choose an MP4 or Android-supported video."
+                "Selected file is not a video ($declaredMime). Please choose an MP4, MOV, MKV, WebM, or 3GP video."
             )
         }
 
@@ -162,6 +169,7 @@ class VideoTrimEngine(
         endMs: Long,
         rotationDegrees: Int,
         outputBaseName: String,
+        maxBufferBytes: Int = MAX_BUFFER_SIZE_BYTES,
         onProgress: (Float, String) -> Unit = { _, _ -> },
     ): VideoTrimExportResult = withContext(Dispatchers.IO) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -186,6 +194,7 @@ class VideoTrimEngine(
                 startMs = startMs,
                 endMs = endMs,
                 rotationDegrees = rotationDegrees,
+                maxBufferBytes = maxBufferBytes,
                 onProgress = { p, label -> onProgress(0.05f + (p * 0.75f), label) },
             )
 
@@ -252,6 +261,7 @@ class VideoTrimEngine(
         startMs: Long,
         endMs: Long,
         rotationDegrees: Int,
+        maxBufferBytes: Int = MAX_BUFFER_SIZE_BYTES,
         onProgress: (Float, String) -> Unit = { _, _ -> },
     ): VideoTrimExportResult = withContext(Dispatchers.IO) {
         if (targetUri == sourceUri) {
@@ -272,6 +282,7 @@ class VideoTrimEngine(
                 startMs = startMs,
                 endMs = endMs,
                 rotationDegrees = rotationDegrees,
+                maxBufferBytes = maxBufferBytes,
                 onProgress = { p, label -> onProgress(0.05f + (p * 0.75f), label) },
             )
 
@@ -320,6 +331,7 @@ class VideoTrimEngine(
         startMs: Long,
         endMs: Long,
         rotationDegrees: Int,
+        maxBufferBytes: Int = MAX_BUFFER_SIZE_BYTES,
         onProgress: (Float, String) -> Unit,
     ): MuxOutcome {
         val safeStartUs = startMs.coerceAtLeast(0L) * 1000L
@@ -395,7 +407,8 @@ class VideoTrimEngine(
             muxer.start()
             muxerStarted = true
 
-            val bufferSize = maxBufferSize.coerceIn(DEFAULT_BUFFER_SIZE_BYTES, MAX_BUFFER_SIZE_BYTES)
+            val effectiveCap = maxBufferBytes.coerceIn(DEFAULT_BUFFER_SIZE_BYTES, MAX_BUFFER_SIZE_BYTES)
+            val bufferSize = maxBufferSize.coerceIn(DEFAULT_BUFFER_SIZE_BYTES, effectiveCap)
             val buffer = ByteBuffer.allocate(bufferSize)
             val bufferInfo = MediaCodec.BufferInfo()
             val spanUs = (safeEndUs - alignedStartUs).coerceAtLeast(1L)
@@ -561,6 +574,10 @@ class VideoTrimEngine(
             "audio/mp4a-latm",
             "audio/3gpp",
             "audio/amr-wb",
+        )
+
+        val COMMON_VIDEO_EXTENSIONS = setOf(
+            ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".3gp", ".avi",
         )
     }
 }

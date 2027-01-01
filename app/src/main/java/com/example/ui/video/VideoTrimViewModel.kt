@@ -5,17 +5,31 @@ import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.capabilities.AndroidDeviceCapabilityDetector
 import com.example.data.local.preferences.StudioPreferencesRepository
 import com.example.data.local.preferences.StudioSettings
 import com.example.data.repository.MediaLibraryRepository
 import com.example.data.repository.ProjectRepository
 import com.example.data.video.VideoLoadResult
 import com.example.data.video.VideoMetadata
+import com.example.data.video.VideoThumbnailStripLoader
 import com.example.data.video.VideoTrimEngine
 import com.example.data.video.VideoTrimExportResult
+import com.example.domain.capabilities.FeatureGate
+import com.example.domain.model.CapabilityWarning
+import com.example.domain.model.DeviceCapabilities
+import com.example.domain.model.EditingMode
 import com.example.domain.model.MediaAsset
 import com.example.domain.model.MediaType
 import com.example.domain.model.StudioProject
+import com.example.domain.video.TimelinePositionMapping
+import com.example.domain.video.TimelineSegmentPlacement
+import com.example.domain.video.VideoPerformanceProfile
+import com.example.domain.video.VideoPlaybackMode
+import com.example.domain.video.VideoSplitResult
+import com.example.domain.video.VideoTimelineMath
+import com.example.domain.video.VideoTimelineSegment
+import com.example.domain.video.VideoTimelineState
 import com.example.domain.video.VideoTrimMath
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -26,33 +40,121 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 data class VideoTrimUiState(
     val activeProject: StudioProject? = null,
     val settings: StudioSettings = StudioSettings(),
+    val capabilities: DeviceCapabilities? = null,
+    val performanceProfile: VideoPerformanceProfile = VideoPerformanceProfile.forCapabilities(null),
+    val modeWarnings: List<CapabilityWarning> = emptyList(),
     val libraryVideos: List<MediaAsset> = emptyList(),
-    val metadata: VideoMetadata? = null,
-    val trimStartMs: Long = 0L,
-    val trimEndMs: Long = 0L,
-    val currentPositionMs: Long = 0L,
+    val segments: List<VideoTimelineSegment> = emptyList(),
+    val selectedSegmentId: String? = null,
+    val timelinePositionMs: Long = 0L,
+    val playbackMode: VideoPlaybackMode = VideoPlaybackMode.TIMELINE,
     val isPlaying: Boolean = false,
     val isLoadingVideo: Boolean = false,
     val isExporting: Boolean = false,
     val exportProgress: Float = 0f,
     val exportStageLabel: String = "",
+    val pendingDeleteSegment: VideoTimelineSegment? = null,
+    val pendingSeekRequest: VideoSeekRequest? = null,
     val errorMessage: String? = null,
     val statusMessage: String? = null,
     val lastExportSuccess: VideoTrimExportResult.Success? = null,
 ) {
+    val placements: List<TimelineSegmentPlacement>
+        get() = VideoTimelineMath.computePlacements(segments)
+
+    val totalTimelineDurationMs: Long
+        get() = VideoTimelineMath.totalDurationMs(segments)
+
+    val selectedSegment: VideoTimelineSegment?
+        get() = segments.firstOrNull { it.id == selectedSegmentId } ?: segments.firstOrNull()
+
+    val selectedSegmentIndex: Int
+        get() = selectedSegment?.let { sel -> segments.indexOfFirst { it.id == sel.id } } ?: -1
+
+    val selectedPlacement: TimelineSegmentPlacement?
+        get() = selectedSegment?.let { VideoTimelineMath.placementForSegment(segments, it.id) }
+
+    val activePlaybackMapping: TimelinePositionMapping?
+        get() = VideoTimelineMath.locateAtTimelinePosition(segments, timelinePositionMs)
+
+    val activeSegment: VideoTimelineSegment?
+        get() = if (isPlaying && playbackMode == VideoPlaybackMode.TIMELINE) {
+            activePlaybackMapping?.segment ?: selectedSegment
+        } else {
+            selectedSegment ?: activePlaybackMapping?.segment
+        }
+
+    val activeSourcePositionMs: Long
+        get() {
+            val active = activeSegment ?: return 0L
+            val placement = VideoTimelineMath.placementForSegment(segments, active.id) ?: return active.trimStartMs
+            val offset = (timelinePositionMs - placement.timelineStartMs).coerceIn(0L, placement.durationMs)
+            return (active.trimStartMs + offset).coerceIn(active.trimStartMs, active.trimEndMs)
+        }
+
+    val canSplitSelectedAtPlayhead: Boolean
+        get() {
+            val mapping = activePlaybackMapping ?: return false
+            val target = selectedSegment ?: return false
+            if (mapping.segment.id != target.id) return false
+            return VideoTimelineMath.canSplitAt(target, mapping.sourcePositionMs)
+        }
+
+    // Backwards-compatible properties representing the currently selected segment
+    val metadata: VideoMetadata?
+        get() = selectedSegment?.let { seg ->
+            VideoMetadata(
+                uriString = seg.sourceUri,
+                displayName = seg.displayName,
+                mimeType = seg.mimeType,
+                durationMs = seg.sourceDurationMs,
+                width = seg.width,
+                height = seg.height,
+                rotationDegrees = seg.rotationDegrees,
+                fileSizeBytes = seg.fileSizeBytes,
+                hasVideoTrack = true,
+                hasAudioTrack = seg.hasAudioTrack,
+                videoMimeType = seg.videoMimeType,
+            )
+        }
+
+    val trimStartMs: Long
+        get() = selectedSegment?.trimStartMs ?: 0L
+
+    val trimEndMs: Long
+        get() = selectedSegment?.trimEndMs ?: 0L
+
+    val currentPositionMs: Long
+        get() = selectedSegment?.let { seg ->
+            val placement = VideoTimelineMath.placementForSegment(segments, seg.id) ?: return@let seg.trimStartMs
+            val offset = (timelinePositionMs - placement.timelineStartMs).coerceIn(0L, placement.durationMs)
+            (seg.trimStartMs + offset).coerceIn(seg.trimStartMs, seg.trimEndMs)
+        } ?: 0L
+
     val selectedDurationMs: Long
-        get() = (trimEndMs - trimStartMs).coerceAtLeast(0L)
+        get() = selectedSegment?.durationMs ?: 0L
 
     val hasVideo: Boolean
-        get() = metadata != null && metadata.durationMs > 0L
+        get() = segments.isNotEmpty() && selectedSegment != null && selectedSegment!!.sourceDurationMs > 0L
 
     val hasTrimChanged: Boolean
-        get() = metadata != null && (trimStartMs > 0L || trimEndMs < metadata.durationMs)
+        get() = selectedSegment?.isTrimmed == true
+
+    val currentMode: EditingMode
+        get() = settings.editingMode
 }
+
+data class VideoSeekRequest(
+    val id: Long,
+    val segmentId: String,
+    val sourceUri: String,
+    val sourcePositionMs: Long,
+)
 
 class VideoTrimViewModel(
     private val context: Context,
@@ -61,6 +163,8 @@ class VideoTrimViewModel(
     private val preferencesRepository: StudioPreferencesRepository,
     private val videoTrimEngine: VideoTrimEngine,
     private val initialProjectId: String?,
+    private val capabilityDetector: AndroidDeviceCapabilityDetector? = null,
+    val thumbnailStripLoader: VideoThumbnailStripLoader? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(VideoTrimUiState())
@@ -68,11 +172,37 @@ class VideoTrimViewModel(
 
     private var exportJob: Job? = null
     private var loadedProjectVideoOnce = false
+    private var seekCounter = 0L
 
     init {
         viewModelScope.launch {
             preferencesRepository.settingsFlow.collectLatest { settings ->
-                _uiState.update { it.copy(settings = settings) }
+                _uiState.update { current ->
+                    current.copy(
+                        settings = settings,
+                        modeWarnings = FeatureGate.evaluateModeCompatibilityWarnings(
+                            mode = settings.editingMode,
+                            capabilities = current.capabilities,
+                        ),
+                    )
+                }
+            }
+        }
+        if (capabilityDetector != null) {
+            viewModelScope.launch {
+                val caps = runCatching { capabilityDetector.inspectCapabilities() }.getOrNull()
+                if (caps != null) {
+                    _uiState.update { current ->
+                        current.copy(
+                            capabilities = caps,
+                            performanceProfile = VideoPerformanceProfile.forCapabilities(caps),
+                            modeWarnings = FeatureGate.evaluateModeCompatibilityWarnings(
+                                mode = current.settings.editingMode,
+                                capabilities = caps,
+                            ),
+                        )
+                    }
+                }
             }
         }
         viewModelScope.launch {
@@ -84,13 +214,37 @@ class VideoTrimViewModel(
             viewModelScope.launch {
                 projectRepository.observeProject(initialProjectId).collectLatest { project ->
                     _uiState.update { it.copy(activeProject = project) }
-                    if (project != null && !loadedProjectVideoOnce && _uiState.value.metadata == null) {
+                    if (project != null && !loadedProjectVideoOnce && _uiState.value.segments.isEmpty()) {
                         loadedProjectVideoOnce = true
-                        val linkedVideo = projectRepository.observeLinkedAssets(initialProjectId)
-                            .first()
-                            .firstOrNull { it.mediaType == MediaType.VIDEO }
-                        if (linkedVideo != null) {
-                            selectLibraryVideo(linkedVideo)
+                        val savedTimeline = project.manifest.videoTimelineState
+                        if (savedTimeline != null && savedTimeline.segments.isNotEmpty()) {
+                            val selectedId = savedTimeline.selectedSegmentId
+                                ?.takeIf { id -> savedTimeline.segments.any { it.id == id } }
+                                ?: savedTimeline.segments.first().id
+                            val total = VideoTimelineMath.totalDurationMs(savedTimeline.segments)
+                            val clampedPlayhead = savedTimeline.playheadPositionMs.coerceIn(0L, total)
+                            val mapping = VideoTimelineMath.locateAtTimelinePosition(
+                                savedTimeline.segments,
+                                clampedPlayhead,
+                            )
+                            _uiState.update {
+                                it.copy(
+                                    segments = savedTimeline.segments,
+                                    selectedSegmentId = selectedId,
+                                    timelinePositionMs = clampedPlayhead,
+                                    pendingSeekRequest = mapping?.let { m ->
+                                        nextSeekRequest(m.segment.id, m.segment.sourceUri, m.sourcePositionMs)
+                                    },
+                                    statusMessage = "Restored ${savedTimeline.segments.size} timeline clip(s).",
+                                )
+                            }
+                        } else {
+                            val linkedVideo = projectRepository.observeLinkedAssets(initialProjectId)
+                                .first()
+                                .firstOrNull { it.mediaType == MediaType.VIDEO }
+                            if (linkedVideo != null) {
+                                selectLibraryVideo(linkedVideo, appendToTimeline = false)
+                            }
                         }
                     }
                 }
@@ -98,7 +252,9 @@ class VideoTrimViewModel(
         }
     }
 
-    fun selectVideo(uri: Uri) {
+    // --- 1. VIDEO IMPORT ---
+
+    fun selectVideo(uri: Uri, appendToTimeline: Boolean = _uiState.value.segments.isNotEmpty()) {
         exportJob?.cancel()
         runCatching {
             context.contentResolver.takePersistableUriPermission(
@@ -106,10 +262,14 @@ class VideoTrimViewModel(
                 Intent.FLAG_GRANT_READ_URI_PERMISSION,
             )
         }
-        loadVideoUri(uri)
+        loadVideoUri(uri, appendToTimeline = appendToTimeline)
     }
 
-    fun selectLibraryVideo(asset: MediaAsset) {
+    fun importVideoToTimeline(uri: Uri) {
+        selectVideo(uri, appendToTimeline = _uiState.value.segments.isNotEmpty())
+    }
+
+    fun selectLibraryVideo(asset: MediaAsset, appendToTimeline: Boolean = _uiState.value.segments.isNotEmpty()) {
         exportJob?.cancel()
         val uri = runCatching { Uri.parse(asset.effectiveUriString) }.getOrNull()
         if (uri == null) {
@@ -118,10 +278,10 @@ class VideoTrimViewModel(
             }
             return
         }
-        loadVideoUri(uri)
+        loadVideoUri(uri, appendToTimeline = appendToTimeline)
     }
 
-    private fun loadVideoUri(uri: Uri) {
+    private fun loadVideoUri(uri: Uri, appendToTimeline: Boolean) {
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -134,23 +294,7 @@ class VideoTrimViewModel(
             }
             when (val result = videoTrimEngine.inspectVideo(uri)) {
                 is VideoLoadResult.Success -> {
-                    val meta = result.metadata
-                    val clamped = VideoTrimMath.clampTrimRange(
-                        startMs = 0L,
-                        endMs = meta.durationMs,
-                        totalDurationMs = meta.durationMs,
-                    )
-                    _uiState.update {
-                        it.copy(
-                            metadata = meta,
-                            trimStartMs = clamped.startMs,
-                            trimEndMs = clamped.endMs,
-                            currentPositionMs = clamped.startMs,
-                            isPlaying = false,
-                            isLoadingVideo = false,
-                            statusMessage = "Loaded '${meta.displayName}' (${meta.resolutionLabel}, ${VideoTrimMath.formatTrimTimestamp(meta.durationMs)}).",
-                        )
-                    }
+                    applyImportedMetadata(result.metadata, appendToTimeline = appendToTimeline)
                 }
                 is VideoLoadResult.Failure -> {
                     _uiState.update {
@@ -162,6 +306,58 @@ class VideoTrimViewModel(
                 }
             }
         }
+    }
+
+    internal fun applyImportedMetadata(meta: VideoMetadata, appendToTimeline: Boolean) {
+        val clamped = VideoTrimMath.clampTrimRange(
+            startMs = 0L,
+            endMs = meta.durationMs,
+            totalDurationMs = meta.durationMs,
+        )
+        val newSegment = VideoTimelineSegment(
+            id = UUID.randomUUID().toString(),
+            sourceUri = meta.uriString,
+            displayName = meta.displayName,
+            mimeType = meta.mimeType,
+            videoMimeType = meta.videoMimeType,
+            sourceDurationMs = meta.durationMs,
+            trimStartMs = clamped.startMs,
+            trimEndMs = clamped.endMs,
+            width = meta.width,
+            height = meta.height,
+            rotationDegrees = meta.rotationDegrees,
+            fileSizeBytes = meta.fileSizeBytes,
+            hasAudioTrack = meta.hasAudioTrack,
+        )
+
+        val currentSegments = _uiState.value.segments
+        val updatedSegments = if (appendToTimeline && currentSegments.isNotEmpty()) {
+            currentSegments + newSegment
+        } else {
+            listOf(newSegment)
+        }
+
+        val placement = VideoTimelineMath.placementForSegment(updatedSegments, newSegment.id)
+        val startPlayhead = placement?.timelineStartMs ?: 0L
+
+        _uiState.update {
+            it.copy(
+                segments = updatedSegments,
+                selectedSegmentId = newSegment.id,
+                timelinePositionMs = startPlayhead,
+                playbackMode = VideoPlaybackMode.TIMELINE,
+                isPlaying = false,
+                isLoadingVideo = false,
+                pendingSeekRequest = nextSeekRequest(newSegment.id, newSegment.sourceUri, newSegment.trimStartMs),
+                errorMessage = null,
+                statusMessage = if (updatedSegments.size > 1) {
+                    "Added '${meta.displayName}' to timeline (${updatedSegments.size} clips, total ${VideoTrimMath.formatTrimTimestamp(VideoTimelineMath.totalDurationMs(updatedSegments))})."
+                } else {
+                    "Imported '${meta.displayName}' (${meta.resolutionLabel}, ${VideoTrimMath.formatTrimTimestamp(meta.durationMs)})."
+                },
+            )
+        }
+        persistTimelineIfProjectOpen()
     }
 
     fun onSelectionCancelled() {
@@ -177,81 +373,378 @@ class VideoTrimViewModel(
         }
     }
 
-    fun updateTrimRange(startMs: Long, endMs: Long) {
-        val total = _uiState.value.metadata?.durationMs ?: return
-        val clamped = VideoTrimMath.clampTrimRange(
-            startMs = startMs,
-            endMs = endMs,
-            totalDurationMs = total,
-        )
+    // --- MODE SWITCHING (All 4 features stay unlocked in Standard, Professional, Advanced) ---
+
+    fun selectEditingMode(mode: EditingMode) {
+        viewModelScope.launch {
+            val result = preferencesRepository.setEditingMode(mode)
+            if (result.isSuccess) {
+                _uiState.update { current ->
+                    current.copy(
+                        statusMessage = "Switched to ${mode.title} mode. All timeline clips and edits preserved.",
+                        modeWarnings = FeatureGate.evaluateModeCompatibilityWarnings(mode, current.capabilities),
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(errorMessage = "Failed to save ${mode.title} mode preference.")
+                }
+            }
+        }
+    }
+
+    // --- TIMELINE SELECTION & PLAYHEAD ---
+
+    fun selectSegment(segmentId: String) {
+        val state = _uiState.value
+        val placement = VideoTimelineMath.placementForSegment(state.segments, segmentId) ?: return
         _uiState.update {
             it.copy(
-                trimStartMs = clamped.startMs,
-                trimEndMs = clamped.endMs,
-                currentPositionMs = it.currentPositionMs.coerceIn(clamped.startMs, clamped.endMs),
+                selectedSegmentId = segmentId,
+                timelinePositionMs = placement.timelineStartMs,
+                isPlaying = false,
+                playbackMode = VideoPlaybackMode.TIMELINE,
+                pendingSeekRequest = nextSeekRequest(
+                    segmentId = placement.segment.id,
+                    sourceUri = placement.segment.sourceUri,
+                    sourcePositionMs = placement.segment.trimStartMs,
+                ),
+                errorMessage = null,
             )
         }
+        persistTimelineIfProjectOpen()
+    }
+
+    fun seekTimeline(timelinePositionMs: Long, selectSegmentAtPlayhead: Boolean = true) {
+        val state = _uiState.value
+        val mapping = VideoTimelineMath.locateAtTimelinePosition(state.segments, timelinePositionMs) ?: return
+        _uiState.update {
+            it.copy(
+                timelinePositionMs = mapping.timelinePositionMs,
+                selectedSegmentId = if (selectSegmentAtPlayhead) mapping.segment.id else it.selectedSegmentId,
+                pendingSeekRequest = nextSeekRequest(
+                    segmentId = mapping.segment.id,
+                    sourceUri = mapping.segment.sourceUri,
+                    sourcePositionMs = mapping.sourcePositionMs,
+                ),
+            )
+        }
+    }
+
+    fun jumpToSelectedClipStart() {
+        val state = _uiState.value
+        val placement = state.selectedPlacement ?: return
+        _uiState.update {
+            it.copy(
+                isPlaying = false,
+                timelinePositionMs = placement.timelineStartMs,
+                pendingSeekRequest = nextSeekRequest(
+                    segmentId = placement.segment.id,
+                    sourceUri = placement.segment.sourceUri,
+                    sourcePositionMs = placement.segment.trimStartMs,
+                ),
+            )
+        }
+    }
+
+    fun jumpToSelectedClipEnd() {
+        val state = _uiState.value
+        val placement = state.selectedPlacement ?: return
+        _uiState.update {
+            it.copy(
+                isPlaying = false,
+                timelinePositionMs = placement.timelineEndMs,
+                pendingSeekRequest = nextSeekRequest(
+                    segmentId = placement.segment.id,
+                    sourceUri = placement.segment.sourceUri,
+                    sourcePositionMs = placement.segment.trimEndMs,
+                ),
+            )
+        }
+    }
+
+    fun consumeSeekRequest(requestId: Long) {
+        _uiState.update { current ->
+            if (current.pendingSeekRequest?.id == requestId) {
+                current.copy(pendingSeekRequest = null)
+            } else {
+                current
+            }
+        }
+    }
+
+    // --- 2. VIDEO TRIMMING (Non-destructive per selected segment) ---
+
+    fun updateTrimRange(startMs: Long, endMs: Long) {
+        val state = _uiState.value
+        val target = state.selectedSegment ?: return
+        val updatedSegment = VideoTimelineMath.clampSegmentTrim(target, startMs, endMs)
+        val prevStart = target.trimStartMs
+        val prevEnd = target.trimEndMs
+
+        val updatedSegments = state.segments.map { if (it.id == target.id) updatedSegment else it }
+        val placement = VideoTimelineMath.placementForSegment(updatedSegments, target.id) ?: return
+
+        val focusSourceMs = when {
+            updatedSegment.trimStartMs != prevStart -> updatedSegment.trimStartMs
+            updatedSegment.trimEndMs != prevEnd -> updatedSegment.trimEndMs
+            else -> state.activeSourcePositionMs.coerceIn(updatedSegment.trimStartMs, updatedSegment.trimEndMs)
+        }
+        val nextTimelinePos = placement.timelineStartMs + (focusSourceMs - updatedSegment.trimStartMs)
+
+        _uiState.update {
+            it.copy(
+                segments = updatedSegments,
+                timelinePositionMs = nextTimelinePos.coerceIn(0L, VideoTimelineMath.totalDurationMs(updatedSegments)),
+                isPlaying = false,
+                pendingSeekRequest = nextSeekRequest(updatedSegment.id, updatedSegment.sourceUri, focusSourceMs),
+                errorMessage = null,
+            )
+        }
+        persistTimelineIfProjectOpen()
     }
 
     fun nudgeTrimStart(deltaMs: Long) {
-        val state = _uiState.value
-        val total = state.metadata?.durationMs ?: return
-        val maxStart = (state.trimEndMs - VideoTrimMath.MIN_TRIM_DURATION_MS).coerceAtLeast(0L)
-        val nextStart = (state.trimStartMs + deltaMs).coerceIn(0L, maxStart)
-        val clamped = VideoTrimMath.clampTrimRange(nextStart, state.trimEndMs, total)
-        _uiState.update {
-            it.copy(
-                trimStartMs = clamped.startMs,
-                trimEndMs = clamped.endMs,
-                currentPositionMs = clamped.startMs,
-            )
-        }
+        val target = _uiState.value.selectedSegment ?: return
+        val maxStart = (target.trimEndMs - VideoTrimMath.MIN_TRIM_DURATION_MS).coerceAtLeast(0L)
+        val nextStart = (target.trimStartMs + deltaMs).coerceIn(0L, maxStart)
+        updateTrimRange(startMs = nextStart, endMs = target.trimEndMs)
     }
 
     fun nudgeTrimEnd(deltaMs: Long) {
-        val state = _uiState.value
-        val total = state.metadata?.durationMs ?: return
-        val minEnd = (state.trimStartMs + VideoTrimMath.MIN_TRIM_DURATION_MS).coerceAtMost(total)
-        val nextEnd = (state.trimEndMs + deltaMs).coerceIn(minEnd, total)
-        val clamped = VideoTrimMath.clampTrimRange(state.trimStartMs, nextEnd, total)
-        _uiState.update {
-            it.copy(
-                trimStartMs = clamped.startMs,
-                trimEndMs = clamped.endMs,
-                currentPositionMs = clamped.endMs,
-            )
-        }
+        val target = _uiState.value.selectedSegment ?: return
+        val minEnd = (target.trimStartMs + VideoTrimMath.MIN_TRIM_DURATION_MS).coerceAtMost(target.sourceDurationMs)
+        val nextEnd = (target.trimEndMs + deltaMs).coerceIn(minEnd, target.sourceDurationMs)
+        updateTrimRange(startMs = target.trimStartMs, endMs = nextEnd)
     }
 
     fun setTrimStartToCurrent() {
         val state = _uiState.value
-        updateTrimRange(startMs = state.currentPositionMs, endMs = state.trimEndMs)
+        val target = state.selectedSegment ?: return
+        val mapping = state.activePlaybackMapping
+        val sourcePos = if (mapping?.segment?.id == target.id) mapping.sourcePositionMs else state.currentPositionMs
+        updateTrimRange(startMs = sourcePos, endMs = target.trimEndMs)
     }
 
     fun setTrimEndToCurrent() {
         val state = _uiState.value
-        updateTrimRange(startMs = state.trimStartMs, endMs = state.currentPositionMs)
+        val target = state.selectedSegment ?: return
+        val mapping = state.activePlaybackMapping
+        val sourcePos = if (mapping?.segment?.id == target.id) mapping.sourcePositionMs else state.currentPositionMs
+        updateTrimRange(startMs = target.trimStartMs, endMs = sourcePos)
     }
 
     fun resetTrimRange() {
-        val total = _uiState.value.metadata?.durationMs ?: return
-        updateTrimRange(startMs = 0L, endMs = total)
+        val state = _uiState.value
+        val target = state.selectedSegment ?: return
+        val resetSeg = target.copy(
+            trimStartMs = 0L,
+            trimEndMs = target.sourceDurationMs,
+        )
+        val updatedSegments = state.segments.map { if (it.id == target.id) resetSeg else it }
+        val placement = VideoTimelineMath.placementForSegment(updatedSegments, target.id) ?: return
         _uiState.update {
             it.copy(
-                currentPositionMs = 0L,
-                statusMessage = "Trim range reset to full video.",
+                segments = updatedSegments,
+                timelinePositionMs = placement.timelineStartMs,
+                isPlaying = false,
+                pendingSeekRequest = nextSeekRequest(resetSeg.id, resetSeg.sourceUri, 0L),
+                statusMessage = "Clip trim reset to full source video.",
+                errorMessage = null,
+            )
+        }
+        persistTimelineIfProjectOpen()
+    }
+
+    // --- 3. VIDEO SPLITTING (Independent timeline segments sharing read-only source URI) ---
+
+    fun splitAtPlayhead() {
+        val state = _uiState.value
+        if (state.segments.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Import a video before splitting.") }
+            return
+        }
+        val mapping = state.activePlaybackMapping ?: return
+        val targetSegment = mapping.segment
+
+        when (
+            val result = VideoTimelineMath.splitSegment(
+                segments = state.segments,
+                segmentId = targetSegment.id,
+                sourceSplitMs = mapping.sourcePositionMs,
+            )
+        ) {
+            is VideoSplitResult.Success -> {
+                val rightPlacement = VideoTimelineMath.placementForSegment(result.segments, result.rightSegment.id)
+                val newPlayhead = rightPlacement?.timelineStartMs ?: state.timelinePositionMs
+                _uiState.update {
+                    it.copy(
+                        segments = result.segments,
+                        selectedSegmentId = result.rightSegment.id,
+                        timelinePositionMs = newPlayhead,
+                        isPlaying = false,
+                        playbackMode = VideoPlaybackMode.TIMELINE,
+                        pendingSeekRequest = nextSeekRequest(
+                            segmentId = result.rightSegment.id,
+                            sourceUri = result.rightSegment.sourceUri,
+                            sourcePositionMs = result.rightSegment.trimStartMs,
+                        ),
+                        errorMessage = null,
+                        statusMessage = "Split into 2 independent clips (${VideoTrimMath.formatTrimTimestamp(result.leftSegment.durationMs)} + ${VideoTrimMath.formatTrimTimestamp(result.rightSegment.durationMs)}). Total ${VideoTrimMath.formatTrimTimestamp(VideoTimelineMath.totalDurationMs(result.segments))}.",
+                    )
+                }
+                persistTimelineIfProjectOpen()
+            }
+            is VideoSplitResult.CannotSplit -> {
+                _uiState.update {
+                    it.copy(
+                        isPlaying = false,
+                        errorMessage = result.reason,
+                    )
+                }
+            }
+        }
+    }
+
+    // --- 4. VIDEO DELETING (With confirmation & strict single-segment isolation) ---
+
+    fun requestDeleteSelectedSegment() {
+        val target = _uiState.value.selectedSegment ?: return
+        _uiState.update { it.copy(isPlaying = false, pendingDeleteSegment = target) }
+    }
+
+    fun requestDeleteSegment(segmentId: String) {
+        val target = _uiState.value.segments.firstOrNull { it.id == segmentId } ?: return
+        _uiState.update { it.copy(isPlaying = false, pendingDeleteSegment = target) }
+    }
+
+    fun cancelDeleteSegment() {
+        _uiState.update { it.copy(pendingDeleteSegment = null) }
+    }
+
+    fun confirmDeleteSegment() {
+        val state = _uiState.value
+        val target = state.pendingDeleteSegment ?: return
+        val result = VideoTimelineMath.deleteSegment(
+            segments = state.segments,
+            segmentId = target.id,
+            currentPlayheadMs = state.timelinePositionMs,
+        )
+        val nextMapping = VideoTimelineMath.locateAtTimelinePosition(
+            result.segments,
+            result.nextPlayheadPositionMs,
+        )
+        val nextTotal = VideoTimelineMath.totalDurationMs(result.segments)
+
+        _uiState.update {
+            it.copy(
+                segments = result.segments,
+                selectedSegmentId = result.nextSelectedSegmentId,
+                timelinePositionMs = result.nextPlayheadPositionMs,
+                pendingDeleteSegment = null,
+                isPlaying = false,
+                playbackMode = VideoPlaybackMode.TIMELINE,
+                pendingSeekRequest = nextMapping?.let { m ->
+                    nextSeekRequest(m.segment.id, m.segment.sourceUri, m.sourcePositionMs)
+                },
+                errorMessage = null,
+                statusMessage = if (result.segments.isEmpty()) {
+                    "Deleted '${target.displayName}' from timeline. Original file preserved on device."
+                } else {
+                    "Deleted clip from timeline (${result.segments.size} remaining, total ${VideoTrimMath.formatTrimTimestamp(nextTotal)}). Original file preserved."
+                },
+            )
+        }
+        persistTimelineIfProjectOpen()
+    }
+
+    // --- PLAYBACK SYNCHRONIZATION ---
+
+    fun previewSelectedSegment() {
+        val state = _uiState.value
+        val placement = state.selectedPlacement ?: return
+        _uiState.update {
+            it.copy(
+                playbackMode = VideoPlaybackMode.SELECTED_CLIP,
+                timelinePositionMs = placement.timelineStartMs,
+                isPlaying = true,
+                pendingSeekRequest = nextSeekRequest(
+                    segmentId = placement.segment.id,
+                    sourceUri = placement.segment.sourceUri,
+                    sourcePositionMs = placement.segment.trimStartMs,
+                ),
+                errorMessage = null,
             )
         }
     }
 
-    fun updatePlaybackPosition(positionMs: Long) {
-        val total = _uiState.value.metadata?.durationMs ?: return
-        _uiState.update { it.copy(currentPositionMs = positionMs.coerceIn(0L, total)) }
+    fun setPlaying(playing: Boolean) {
+        val state = _uiState.value
+        if (!playing) {
+            _uiState.update { it.copy(isPlaying = false) }
+            return
+        }
+        if (state.segments.isEmpty()) return
+
+        val total = state.totalTimelineDurationMs
+        if (state.timelinePositionMs >= total - 50L) {
+            val first = state.segments.first()
+            _uiState.update {
+                it.copy(
+                    playbackMode = VideoPlaybackMode.TIMELINE,
+                    selectedSegmentId = first.id,
+                    timelinePositionMs = 0L,
+                    isPlaying = true,
+                    pendingSeekRequest = nextSeekRequest(first.id, first.sourceUri, first.trimStartMs),
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    playbackMode = VideoPlaybackMode.TIMELINE,
+                    isPlaying = true,
+                )
+            }
+        }
     }
 
-    fun setPlaying(playing: Boolean) {
-        _uiState.update { it.copy(isPlaying = playing) }
+    fun updatePlaybackPosition(positionMs: Long) {
+        val state = _uiState.value
+        val active = state.activeSegment ?: return
+        onPlayerProgress(active.id, positionMs)
     }
+
+    fun onPlayerProgress(activeSegmentId: String, sourcePositionMs: Long) {
+        val state = _uiState.value
+        if (state.segments.isEmpty()) return
+
+        val advance = VideoTimelineMath.computePlaybackAdvance(
+            segments = state.segments,
+            activeSegmentId = activeSegmentId,
+            reportedSourceMs = sourcePositionMs,
+            playbackMode = state.playbackMode,
+        )
+        val targetSegment = state.segments.firstOrNull { it.id == advance.targetSegmentId }
+
+        _uiState.update { current ->
+            current.copy(
+                timelinePositionMs = advance.timelinePositionMs,
+                selectedSegmentId = if (current.playbackMode == VideoPlaybackMode.TIMELINE) {
+                    advance.targetSegmentId ?: current.selectedSegmentId
+                } else {
+                    current.selectedSegmentId
+                },
+                isPlaying = if (advance.shouldStopPlayback) false else current.isPlaying,
+                pendingSeekRequest = if (advance.shouldSeekPlayer && targetSegment != null) {
+                    nextSeekRequest(targetSegment.id, targetSegment.sourceUri, advance.targetSourcePositionMs)
+                } else {
+                    current.pendingSeekRequest
+                },
+            )
+        }
+    }
+
+    // --- EXISTING SINGLE-SEGMENT EXPORT (Preserved) ---
 
     fun exportToGallery(outputBaseName: String) {
         val state = _uiState.value
@@ -260,6 +753,7 @@ class VideoTrimViewModel(
 
         val sourceUri = runCatching { Uri.parse(meta.uriString) }.getOrNull() ?: return
         val clamped = VideoTrimMath.clampTrimRange(state.trimStartMs, state.trimEndMs, meta.durationMs)
+        val bufferCap = state.performanceProfile.muxBufferCapBytes
 
         exportJob = viewModelScope.launch {
             _uiState.update {
@@ -280,6 +774,7 @@ class VideoTrimViewModel(
                     endMs = clamped.endMs,
                     rotationDegrees = meta.rotationDegrees,
                     outputBaseName = outputBaseName,
+                    maxBufferBytes = bufferCap,
                 ) { progress, stage ->
                     _uiState.update {
                         it.copy(exportProgress = progress, exportStageLabel = stage)
@@ -306,6 +801,7 @@ class VideoTrimViewModel(
 
         val sourceUri = runCatching { Uri.parse(meta.uriString) }.getOrNull() ?: return
         val clamped = VideoTrimMath.clampTrimRange(state.trimStartMs, state.trimEndMs, meta.durationMs)
+        val bufferCap = state.performanceProfile.muxBufferCapBytes
 
         exportJob = viewModelScope.launch {
             _uiState.update {
@@ -327,6 +823,7 @@ class VideoTrimViewModel(
                     startMs = clamped.startMs,
                     endMs = clamped.endMs,
                     rotationDegrees = meta.rotationDegrees,
+                    maxBufferBytes = bufferCap,
                 ) { progress, stage ->
                     _uiState.update {
                         it.copy(exportProgress = progress, exportStageLabel = stage)
@@ -385,6 +882,35 @@ class VideoTrimViewModel(
                 }
             }
         }
+    }
+
+    private fun persistTimelineIfProjectOpen() {
+        val projectId = initialProjectId ?: return
+        val state = _uiState.value
+        val project = state.activeProject ?: return
+        viewModelScope.launch {
+            val timelineState = VideoTimelineState(
+                segments = state.segments,
+                selectedSegmentId = state.selectedSegmentId,
+                playheadPositionMs = state.timelinePositionMs,
+            )
+            projectRepository.saveProjectManifest(
+                projectId = projectId,
+                manifest = project.manifest.copy(videoTimelineState = timelineState),
+                openedInMode = state.settings.editingMode,
+                isAutosave = true,
+            )
+        }
+    }
+
+    private fun nextSeekRequest(segmentId: String, sourceUri: String, sourcePositionMs: Long): VideoSeekRequest {
+        seekCounter += 1L
+        return VideoSeekRequest(
+            id = seekCounter,
+            segmentId = segmentId,
+            sourceUri = sourceUri,
+            sourcePositionMs = sourcePositionMs,
+        )
     }
 
     fun clearFeedback() {
