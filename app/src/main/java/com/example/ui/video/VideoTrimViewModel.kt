@@ -11,6 +11,8 @@ import com.example.data.local.preferences.StudioSettings
 import com.example.data.repository.MediaLibraryRepository
 import com.example.data.repository.ProjectRepository
 import com.example.data.video.VideoLoadResult
+import com.example.data.video.VideoMergeEngine
+import com.example.data.video.VideoMergeExportResult
 import com.example.data.video.VideoMetadata
 import com.example.data.video.VideoThumbnailStripLoader
 import com.example.data.video.VideoTrimEngine
@@ -22,8 +24,10 @@ import com.example.domain.model.EditingMode
 import com.example.domain.model.MediaAsset
 import com.example.domain.model.MediaType
 import com.example.domain.model.StudioProject
+import com.example.domain.video.ReplacementVideoInfo
 import com.example.domain.video.TimelinePositionMapping
 import com.example.domain.video.TimelineSegmentPlacement
+import com.example.domain.video.VideoClipOperationsMath
 import com.example.domain.video.VideoPerformanceProfile
 import com.example.domain.video.VideoPlaybackMode
 import com.example.domain.video.VideoSplitResult
@@ -59,10 +63,13 @@ data class VideoTrimUiState(
     val exportProgress: Float = 0f,
     val exportStageLabel: String = "",
     val pendingDeleteSegment: VideoTimelineSegment? = null,
+    val pendingReplaceSegmentId: String? = null,
+    val showMergeDialog: Boolean = false,
     val pendingSeekRequest: VideoSeekRequest? = null,
     val errorMessage: String? = null,
     val statusMessage: String? = null,
     val lastExportSuccess: VideoTrimExportResult.Success? = null,
+    val lastMergeExportSuccess: VideoMergeExportResult.Success? = null,
 ) {
     val placements: List<TimelineSegmentPlacement>
         get() = VideoTimelineMath.computePlacements(segments)
@@ -165,6 +172,7 @@ class VideoTrimViewModel(
     private val initialProjectId: String?,
     private val capabilityDetector: AndroidDeviceCapabilityDetector? = null,
     val thumbnailStripLoader: VideoThumbnailStripLoader? = null,
+    private val videoMergeEngine: VideoMergeEngine? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(VideoTrimUiState())
@@ -656,6 +664,421 @@ class VideoTrimViewModel(
             )
         }
         persistTimelineIfProjectOpen()
+    }
+
+    // --- 5. VIDEO DUPLICATING (Adjacent identical copy, no physical file copy) ---
+
+    fun duplicateSelectedSegment() {
+        val targetId = _uiState.value.selectedSegment?.id ?: return
+        duplicateSegment(targetId)
+    }
+
+    fun duplicateSegment(segmentId: String) {
+        val state = _uiState.value
+        val result = VideoClipOperationsMath.duplicateSegment(state.segments, segmentId) ?: return
+        val placement = VideoTimelineMath.placementForSegment(result.segments, result.duplicatedSegment.id)
+        val nextPlayhead = placement?.timelineStartMs ?: state.timelinePositionMs
+        val totalMs = VideoTimelineMath.totalDurationMs(result.segments)
+
+        _uiState.update {
+            it.copy(
+                segments = result.segments,
+                selectedSegmentId = result.duplicatedSegment.id,
+                timelinePositionMs = nextPlayhead,
+                isPlaying = false,
+                playbackMode = VideoPlaybackMode.TIMELINE,
+                pendingSeekRequest = nextSeekRequest(
+                    segmentId = result.duplicatedSegment.id,
+                    sourceUri = result.duplicatedSegment.sourceUri,
+                    sourcePositionMs = result.duplicatedSegment.trimStartMs,
+                ),
+                errorMessage = null,
+                statusMessage = "Duplicated '${result.duplicatedSegment.displayName}' at position ${result.insertedIndex + 1} (${result.segments.size} clips, total ${VideoTrimMath.formatTrimTimestamp(totalMs)}). No duplicate file created.",
+            )
+        }
+        persistTimelineIfProjectOpen()
+    }
+
+    // --- 6. VIDEO CLONING (Independent project instance with shared lineage) ---
+
+    fun cloneSelectedSegment(insertAtIndex: Int = _uiState.value.segments.size) {
+        val targetId = _uiState.value.selectedSegment?.id ?: return
+        cloneSegment(targetId, insertAtIndex = insertAtIndex)
+    }
+
+    fun cloneSegment(segmentId: String, insertAtIndex: Int = _uiState.value.segments.size) {
+        val state = _uiState.value
+        val result = VideoClipOperationsMath.cloneSegment(
+            segments = state.segments,
+            segmentId = segmentId,
+            insertAtIndex = insertAtIndex,
+        ) ?: return
+        val placement = VideoTimelineMath.placementForSegment(result.segments, result.clonedSegment.id)
+        val nextPlayhead = placement?.timelineStartMs ?: state.timelinePositionMs
+        val totalMs = VideoTimelineMath.totalDurationMs(result.segments)
+
+        _uiState.update {
+            it.copy(
+                segments = result.segments,
+                selectedSegmentId = result.clonedSegment.id,
+                timelinePositionMs = nextPlayhead,
+                isPlaying = false,
+                playbackMode = VideoPlaybackMode.TIMELINE,
+                pendingSeekRequest = nextSeekRequest(
+                    segmentId = result.clonedSegment.id,
+                    sourceUri = result.clonedSegment.sourceUri,
+                    sourcePositionMs = result.clonedSegment.trimStartMs,
+                ),
+                errorMessage = null,
+                statusMessage = "Created ${result.clonedSegment.instanceLabel ?: "clone"} of '${result.clonedSegment.displayName}' as an independent instance (total ${VideoTrimMath.formatTrimTimestamp(totalMs)}). No duplicate file created.",
+            )
+        }
+        persistTimelineIfProjectOpen()
+    }
+
+    fun moveSelectedSegmentLeft() {
+        val targetId = _uiState.value.selectedSegment?.id ?: return
+        moveSegment(targetId, delta = -1)
+    }
+
+    fun moveSelectedSegmentRight() {
+        val targetId = _uiState.value.selectedSegment?.id ?: return
+        moveSegment(targetId, delta = 1)
+    }
+
+    fun moveSegment(segmentId: String, delta: Int) {
+        val state = _uiState.value
+        val updated = VideoClipOperationsMath.moveSegment(state.segments, segmentId, delta)
+        if (updated == state.segments) return
+        val placement = VideoTimelineMath.placementForSegment(updated, segmentId) ?: return
+        _uiState.update {
+            it.copy(
+                segments = updated,
+                selectedSegmentId = segmentId,
+                timelinePositionMs = placement.timelineStartMs,
+                isPlaying = false,
+                pendingSeekRequest = nextSeekRequest(
+                    segmentId = placement.segment.id,
+                    sourceUri = placement.segment.sourceUri,
+                    sourcePositionMs = placement.segment.trimStartMs,
+                ),
+                statusMessage = "Moved clip to position ${placement.index + 1} of ${updated.size}.",
+            )
+        }
+        persistTimelineIfProjectOpen()
+    }
+
+    // --- 7. VIDEO REPLACING (Preserves slot index & editing context) ---
+
+    fun requestReplaceSelectedSegment() {
+        val targetId = _uiState.value.selectedSegment?.id ?: return
+        _uiState.update { it.copy(isPlaying = false, pendingReplaceSegmentId = targetId, errorMessage = null) }
+    }
+
+    fun requestReplaceSegment(segmentId: String) {
+        if (_uiState.value.segments.none { it.id == segmentId }) return
+        _uiState.update { it.copy(isPlaying = false, pendingReplaceSegmentId = segmentId, errorMessage = null) }
+    }
+
+    fun cancelReplaceSegment() {
+        _uiState.update { it.copy(pendingReplaceSegmentId = null) }
+    }
+
+    fun replaceSegmentWithUri(uri: Uri) {
+        val targetId = _uiState.value.pendingReplaceSegmentId ?: _uiState.value.selectedSegment?.id ?: return
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoadingVideo = true,
+                    isPlaying = false,
+                    pendingReplaceSegmentId = null,
+                    errorMessage = null,
+                    statusMessage = null,
+                )
+            }
+            when (val result = videoTrimEngine.inspectVideo(uri)) {
+                is VideoLoadResult.Success -> {
+                    applyReplacementMetadata(targetId, result.metadata)
+                }
+                is VideoLoadResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingVideo = false,
+                            errorMessage = "Could not replace clip: ${result.reason}",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun replaceSegmentWithLibraryAsset(asset: MediaAsset) {
+        val uri = runCatching { Uri.parse(asset.effectiveUriString) }.getOrNull()
+        if (uri == null) {
+            _uiState.update {
+                it.copy(
+                    pendingReplaceSegmentId = null,
+                    errorMessage = "Could not open library video '${asset.displayName}'.",
+                )
+            }
+            return
+        }
+        replaceSegmentWithUri(uri)
+    }
+
+    internal fun applyReplacementMetadata(segmentId: String, meta: VideoMetadata) {
+        val state = _uiState.value
+        val result = VideoClipOperationsMath.replaceSegment(
+            segments = state.segments,
+            segmentId = segmentId,
+            replacement = ReplacementVideoInfo(
+                sourceUri = meta.uriString,
+                displayName = meta.displayName,
+                mimeType = meta.mimeType,
+                videoMimeType = meta.videoMimeType,
+                durationMs = meta.durationMs,
+                width = meta.width,
+                height = meta.height,
+                rotationDegrees = meta.rotationDegrees,
+                fileSizeBytes = meta.fileSizeBytes,
+                hasAudioTrack = meta.hasAudioTrack,
+            ),
+        )
+        if (result == null) {
+            _uiState.update {
+                it.copy(
+                    isLoadingVideo = false,
+                    errorMessage = "Selected clip could not be replaced.",
+                )
+            }
+            return
+        }
+
+        val placement = VideoTimelineMath.placementForSegment(result.segments, result.replacedSegment.id)
+        val nextPlayhead = placement?.timelineStartMs ?: 0L
+        val statusMsg = buildString {
+            append("Replaced Clip ${result.replacedIndex + 1} with '${meta.displayName}'.")
+            result.note?.let { append(" $it") }
+        }
+
+        _uiState.update {
+            it.copy(
+                segments = result.segments,
+                selectedSegmentId = result.replacedSegment.id,
+                timelinePositionMs = nextPlayhead,
+                isLoadingVideo = false,
+                isPlaying = false,
+                pendingReplaceSegmentId = null,
+                playbackMode = VideoPlaybackMode.TIMELINE,
+                pendingSeekRequest = nextSeekRequest(
+                    segmentId = result.replacedSegment.id,
+                    sourceUri = result.replacedSegment.sourceUri,
+                    sourcePositionMs = result.replacedSegment.trimStartMs,
+                ),
+                errorMessage = null,
+                statusMessage = statusMsg,
+            )
+        }
+        persistTimelineIfProjectOpen()
+    }
+
+    // --- 8. VIDEO MERGING (Continuous sequence preview + real lossless MP4 export) ---
+
+    fun openMergeDialog() {
+        val state = _uiState.value
+        if (state.segments.size < 2) {
+            _uiState.update { it.copy(errorMessage = "Import, duplicate, or clone at least 2 clips to merge.") }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                isPlaying = false,
+                showMergeDialog = true,
+                errorMessage = null,
+            )
+        }
+    }
+
+    fun dismissMergeDialog() {
+        _uiState.update { it.copy(showMergeDialog = false) }
+    }
+
+    fun previewMergedSequence(orderedSegmentIds: List<String>) {
+        val state = _uiState.value
+        val ordered = orderedSegmentIds.mapNotNull { id -> state.segments.firstOrNull { it.id == id } }
+        if (ordered.size < 2) {
+            _uiState.update { it.copy(errorMessage = "Select at least 2 clips to preview merged playback.") }
+            return
+        }
+        val remaining = state.segments.filterNot { seg -> ordered.any { it.id == seg.id } }
+        val updatedSegments = ordered + remaining
+        val first = ordered.first()
+        _uiState.update {
+            it.copy(
+                segments = updatedSegments,
+                selectedSegmentId = first.id,
+                timelinePositionMs = 0L,
+                showMergeDialog = false,
+                playbackMode = VideoPlaybackMode.TIMELINE,
+                isPlaying = true,
+                pendingSeekRequest = nextSeekRequest(first.id, first.sourceUri, first.trimStartMs),
+                errorMessage = null,
+                statusMessage = "Previewing merged sequence of ${ordered.size} clips (${VideoTrimMath.formatTrimTimestamp(VideoTimelineMath.totalDurationMs(ordered))}).",
+            )
+        }
+        persistTimelineIfProjectOpen()
+    }
+
+    fun mergeToGallery(orderedSegmentIds: List<String>, outputBaseName: String) {
+        val state = _uiState.value
+        if (state.isExporting) return
+        val engine = videoMergeEngine ?: run {
+            _uiState.update { it.copy(errorMessage = "Merge export engine is unavailable.") }
+            return
+        }
+        val ordered = orderedSegmentIds.mapNotNull { id -> state.segments.firstOrNull { it.id == id } }
+        if (ordered.size < 2) {
+            _uiState.update { it.copy(errorMessage = "Select at least 2 clips to merge.") }
+            return
+        }
+
+        val bufferCap = state.performanceProfile.muxBufferCapBytes
+        exportJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isPlaying = false,
+                    showMergeDialog = false,
+                    isExporting = true,
+                    exportProgress = 0.04f,
+                    exportStageLabel = "Preparing merged video...",
+                    errorMessage = null,
+                    statusMessage = null,
+                    lastMergeExportSuccess = null,
+                )
+            }
+            try {
+                val result = engine.mergeAndExportToMediaStore(
+                    segments = ordered,
+                    outputBaseName = outputBaseName,
+                    maxBufferBytes = bufferCap,
+                ) { progress, stage ->
+                    _uiState.update { it.copy(exportProgress = progress, exportStageLabel = stage) }
+                }
+                handleMergeExportResult(result, destinationLabel = "Movies/Dauson Studio")
+            } catch (_: CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        exportProgress = 0f,
+                        exportStageLabel = "",
+                        statusMessage = "Video merge cancelled.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun mergeToDocumentUri(orderedSegmentIds: List<String>, targetUri: Uri, displayName: String) {
+        val state = _uiState.value
+        if (state.isExporting) return
+        val engine = videoMergeEngine ?: run {
+            _uiState.update { it.copy(errorMessage = "Merge export engine is unavailable.") }
+            return
+        }
+        val ordered = orderedSegmentIds.mapNotNull { id -> state.segments.firstOrNull { it.id == id } }
+        if (ordered.size < 2) {
+            _uiState.update { it.copy(errorMessage = "Select at least 2 clips to merge.") }
+            return
+        }
+
+        val bufferCap = state.performanceProfile.muxBufferCapBytes
+        exportJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isPlaying = false,
+                    showMergeDialog = false,
+                    isExporting = true,
+                    exportProgress = 0.04f,
+                    exportStageLabel = "Preparing merged video...",
+                    errorMessage = null,
+                    statusMessage = null,
+                    lastMergeExportSuccess = null,
+                )
+            }
+            try {
+                val result = engine.mergeAndExportToDocumentUri(
+                    segments = ordered,
+                    targetUri = targetUri,
+                    displayName = displayName,
+                    maxBufferBytes = bufferCap,
+                ) { progress, stage ->
+                    _uiState.update { it.copy(exportProgress = progress, exportStageLabel = stage) }
+                }
+                handleMergeExportResult(result, destinationLabel = "selected folder")
+            } catch (_: CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        exportProgress = 0f,
+                        exportStageLabel = "",
+                        statusMessage = "Video merge cancelled.",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun handleMergeExportResult(result: VideoMergeExportResult, destinationLabel: String) {
+        when (result) {
+            is VideoMergeExportResult.Success -> {
+                val extra = result.note?.let { " $it" }.orEmpty()
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        exportProgress = 1f,
+                        exportStageLabel = "",
+                        lastMergeExportSuccess = result,
+                        statusMessage = "Merged ${result.mergedClipCount} clips into '${result.outputDisplayName}' (${VideoTrimMath.formatTrimTimestamp(result.outputDurationMs)}) in $destinationLabel.$extra",
+                    )
+                }
+            }
+            is VideoMergeExportResult.IncompatibleFormats -> {
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        exportProgress = 0f,
+                        exportStageLabel = "",
+                        errorMessage = "Cannot lossless-merge clips: ${result.reason} Sequence preview still plays all clips continuously.",
+                    )
+                }
+            }
+            is VideoMergeExportResult.InsufficientStorage -> {
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        exportProgress = 0f,
+                        exportStageLabel = "",
+                        errorMessage = "Insufficient storage (${result.availableMb} MB free, ~${result.requiredMb} MB needed). Free space before merging.",
+                    )
+                }
+            }
+            is VideoMergeExportResult.Failure -> {
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        exportProgress = 0f,
+                        exportStageLabel = "",
+                        errorMessage = "Merge failed: ${result.reason}",
+                    )
+                }
+            }
+        }
     }
 
     // --- PLAYBACK SYNCHRONIZATION ---

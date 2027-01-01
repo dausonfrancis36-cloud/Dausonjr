@@ -7,6 +7,9 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -39,6 +42,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -53,10 +57,12 @@ class VideoStudioCoreFeaturesRobolectricTest {
     private lateinit var mediaRepo: MediaLibraryRepository
     private lateinit var prefsRepo: StudioPreferencesRepository
     private lateinit var trimEngine: VideoTrimEngine
+    private lateinit var viewModelStore: ViewModelStore
 
     @Before
     fun setup() {
         context = ApplicationProvider.getApplicationContext()
+        viewModelStore = ViewModelStore()
         db = Room.inMemoryDatabaseBuilder(context, DausonDatabase::class.java)
             .allowMainThreadQueries()
             .build()
@@ -69,6 +75,8 @@ class VideoStudioCoreFeaturesRobolectricTest {
 
     @After
     fun tearDown() {
+        viewModelStore.clear()
+        ShadowLooper.idleMainLooper()
         db.close()
     }
 
@@ -90,14 +98,22 @@ class VideoStudioCoreFeaturesRobolectricTest {
         videoMimeType = "video/avc",
     )
 
-    private fun buildVm(projectId: String? = null) = VideoTrimViewModel(
-        context = context,
-        projectRepository = projectRepo,
-        mediaLibraryRepository = mediaRepo,
-        preferencesRepository = prefsRepo,
-        videoTrimEngine = trimEngine,
-        initialProjectId = projectId,
-    )
+    private fun buildVm(projectId: String? = null): VideoTrimViewModel {
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return VideoTrimViewModel(
+                    context = context,
+                    projectRepository = projectRepo,
+                    mediaLibraryRepository = mediaRepo,
+                    preferencesRepository = prefsRepo,
+                    videoTrimEngine = trimEngine,
+                    initialProjectId = projectId,
+                ) as T
+            }
+        }
+        return ViewModelProvider(viewModelStore, factory)["vm_${System.nanoTime()}", VideoTrimViewModel::class.java]
+    }
 
     @Test
     fun `import trim split and delete workflow executes cleanly end to end`() {

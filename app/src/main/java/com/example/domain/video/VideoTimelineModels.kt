@@ -25,12 +25,17 @@ data class VideoTimelineSegment(
     val rotationDegrees: Int = 0,
     val fileSizeBytes: Long = 0L,
     val hasAudioTrack: Boolean = false,
+    val sourceGroupId: String? = null,
+    val instanceLabel: String? = null,
 ) {
     val durationMs: Long
         get() = (trimEndMs - trimStartMs).coerceAtLeast(0L)
 
     val isTrimmed: Boolean
         get() = trimStartMs > 0L || trimEndMs < sourceDurationMs
+
+    val isCloneInstance: Boolean
+        get() = instanceLabel != null
 
     val resolutionLabel: String
         get() = if (width > 0 && height > 0) "${width}×${height}" else "Unknown"

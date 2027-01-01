@@ -23,9 +23,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MergeType
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FileCopy
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -87,6 +91,10 @@ fun VideoTimelineSection(
     onFocusTrim: () -> Unit,
     onSplitAtPlayhead: () -> Unit,
     onRequestDeleteSelected: () -> Unit,
+    onOpenMerge: () -> Unit = {},
+    onDuplicateSelected: () -> Unit = {},
+    onRequestReplaceSelected: () -> Unit = {},
+    onCloneSelected: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val studioColors = LocalStudioColors.current
@@ -294,6 +302,63 @@ fun VideoTimelineSection(
                     Spacer(Modifier.size(6.dp))
                     Text(stringResource(R.string.video_action_delete))
                 }
+
+                // Additional Core Video Editing Actions (Available in Standard, Professional, and Advanced modes)
+                FilledTonalButton(
+                    onClick = onOpenMerge,
+                    enabled = segments.size >= 2 && !isExporting,
+                    modifier = Modifier.testTag("video_action_merge"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.MergeType,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Text(stringResource(R.string.video_action_merge))
+                }
+
+                FilledTonalButton(
+                    onClick = onDuplicateSelected,
+                    enabled = selectedSegmentId != null && !isExporting,
+                    modifier = Modifier.testTag("video_action_duplicate"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Text(stringResource(R.string.video_action_duplicate))
+                }
+
+                FilledTonalButton(
+                    onClick = onRequestReplaceSelected,
+                    enabled = selectedSegmentId != null && !isExporting,
+                    modifier = Modifier.testTag("video_action_replace"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SwapHoriz,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Text(stringResource(R.string.video_action_replace))
+                }
+
+                FilledTonalButton(
+                    onClick = onCloneSelected,
+                    enabled = selectedSegmentId != null && !isExporting,
+                    modifier = Modifier.testTag("video_action_clone"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FileCopy,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Text(stringResource(R.string.video_action_clone))
+                }
             }
         }
     }
@@ -387,7 +452,7 @@ private fun TimelineSegmentBlock(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = clipLabel,
+                        text = segment.instanceLabel?.let { "$clipLabel·$it" } ?: clipLabel,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = if (thumbnails.isNotEmpty()) Color.White else MaterialTheme.colorScheme.onSurface,

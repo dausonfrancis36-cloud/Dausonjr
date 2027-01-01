@@ -71,6 +71,7 @@ class DausonViewModelFactory(
             initialProjectId = initialProjectId,
             capabilityDetector = container.capabilityDetector,
             thumbnailStripLoader = container.videoThumbnailStripLoader,
+            videoMergeEngine = container.videoMergeEngine,
         ) as T
         else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
     }

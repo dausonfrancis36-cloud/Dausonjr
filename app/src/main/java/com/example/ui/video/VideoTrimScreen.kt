@@ -31,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCut
@@ -116,6 +117,8 @@ fun VideoTrimScreen(
     var showModeSheet by remember { mutableStateOf(false) }
     var trimPanelExpanded by remember { mutableStateOf(true) }
     var pendingSafName by remember { mutableStateOf("dauson_trimmed") }
+    var pendingMergeSafName by remember { mutableStateOf("dauson_merged") }
+    var pendingMergeOrderedIds by remember { mutableStateOf<List<String>>(emptyList()) }
 
     LaunchedEffect(state.lastExportSuccess) {
         if (state.lastExportSuccess != null) {
@@ -137,6 +140,20 @@ fun VideoTrimScreen(
         },
     )
 
+    val replaceVideoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = { uri ->
+            if (uri != null) viewModel.replaceSegmentWithUri(uri) else viewModel.cancelReplaceSegment()
+        },
+    )
+
+    val replaceSafPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri ->
+            if (uri != null) viewModel.replaceSegmentWithUri(uri) else viewModel.cancelReplaceSegment()
+        },
+    )
+
     val exportSaveAsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("video/mp4"),
         onResult = { uri ->
@@ -149,11 +166,33 @@ fun VideoTrimScreen(
         },
     )
 
+    val mergeSaveAsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("video/mp4"),
+        onResult = { uri ->
+            if (uri != null && pendingMergeOrderedIds.size >= 2) {
+                val safeName = "${VideoTrimMath.sanitizeExportBaseName(pendingMergeSafName)}.mp4"
+                viewModel.mergeToDocumentUri(
+                    orderedSegmentIds = pendingMergeOrderedIds,
+                    targetUri = uri,
+                    displayName = safeName,
+                )
+            } else {
+                viewModel.onSelectionCancelled()
+            }
+        },
+    )
+
     val launchVideoPicker = {
         videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
     }
     val launchSafPicker = {
         safVideoPicker.launch(arrayOf("video/*"))
+    }
+    val launchReplaceGalleryPicker = {
+        replaceVideoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+    }
+    val launchReplaceSafPicker = {
+        replaceSafPicker.launch(arrayOf("video/*"))
     }
 
     val studioColors = LocalStudioColors.current
@@ -454,6 +493,10 @@ fun VideoTrimScreen(
                                 onFocusTrim = { trimPanelExpanded = true },
                                 onSplitAtPlayhead = viewModel::splitAtPlayhead,
                                 onRequestDeleteSelected = viewModel::requestDeleteSelectedSegment,
+                                onOpenMerge = viewModel::openMergeDialog,
+                                onDuplicateSelected = viewModel::duplicateSelectedSegment,
+                                onRequestReplaceSelected = viewModel::requestReplaceSelectedSegment,
+                                onCloneSelected = { viewModel.cloneSelectedSegment() },
                             )
                         }
 
@@ -477,6 +520,8 @@ fun VideoTrimScreen(
                                 onPreviewClip = viewModel::previewSelectedSegment,
                                 onResetTrim = viewModel::resetTrimRange,
                                 onPickFromFiles = launchSafPicker,
+                                onMoveLeft = viewModel::moveSelectedSegmentLeft,
+                                onMoveRight = viewModel::moveSelectedSegmentRight,
                                 modifier = Modifier.fillMaxWidth(),
                             )
 
@@ -529,6 +574,10 @@ fun VideoTrimScreen(
                             onFocusTrim = { trimPanelExpanded = true },
                             onSplitAtPlayhead = viewModel::splitAtPlayhead,
                             onRequestDeleteSelected = viewModel::requestDeleteSelectedSegment,
+                            onOpenMerge = viewModel::openMergeDialog,
+                            onDuplicateSelected = viewModel::duplicateSelectedSegment,
+                            onRequestReplaceSelected = viewModel::requestReplaceSelectedSegment,
+                            onCloneSelected = { viewModel.cloneSelectedSegment() },
                         )
 
                         if (trimPanelExpanded) {
@@ -546,6 +595,8 @@ fun VideoTrimScreen(
                                 onPreviewClip = viewModel::previewSelectedSegment,
                                 onResetTrim = viewModel::resetTrimRange,
                                 onPickFromFiles = launchSafPicker,
+                                onMoveLeft = viewModel::moveSelectedSegmentLeft,
+                                onMoveRight = viewModel::moveSelectedSegmentRight,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
@@ -569,6 +620,43 @@ fun VideoTrimScreen(
             clipIndex = idx,
             onDismiss = viewModel::cancelDeleteSegment,
             onConfirmDelete = viewModel::confirmDeleteSegment,
+        )
+    }
+
+    // Replace Clip Dialog
+    state.pendingReplaceSegmentId?.let { replaceId ->
+        val idx = state.segments.indexOfFirst { it.id == replaceId }
+        val targetSeg = state.segments.getOrNull(idx)
+        if (targetSeg != null) {
+            VideoReplaceClipDialog(
+                targetSegment = targetSeg,
+                clipIndex = idx,
+                libraryVideos = state.libraryVideos,
+                onDismiss = viewModel::cancelReplaceSegment,
+                onPickFromGallery = launchReplaceGalleryPicker,
+                onPickFromFiles = launchReplaceSafPicker,
+                onSelectLibraryAsset = viewModel::replaceSegmentWithLibraryAsset,
+            )
+        }
+    }
+
+    // Merge Clips Dialog
+    if (state.showMergeDialog && state.segments.size >= 2) {
+        VideoMergeClipsDialog(
+            segments = state.segments,
+            isExporting = state.isExporting,
+            onDismiss = viewModel::dismissMergeDialog,
+            onPreviewMerged = viewModel::previewMergedSequence,
+            onExportMergedToGallery = { orderedIds, baseName ->
+                viewModel.mergeToGallery(orderedIds, baseName)
+            },
+            onExportMergedSaveAs = { orderedIds, baseName ->
+                val cleanBase = VideoTrimMath.sanitizeExportBaseName(baseName)
+                pendingMergeOrderedIds = orderedIds
+                pendingMergeSafName = cleanBase
+                viewModel.dismissMergeDialog()
+                mergeSaveAsLauncher.launch("$cleanBase.mp4")
+            },
         )
     }
 
@@ -993,11 +1081,16 @@ private fun VideoTrimControlsCard(
     onPreviewClip: () -> Unit,
     onResetTrim: () -> Unit,
     onPickFromFiles: () -> Unit,
+    onMoveLeft: () -> Unit = {},
+    onMoveRight: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val studioColors = LocalStudioColors.current
     val totalSourceMs = selectedSegment.sourceDurationMs.coerceAtLeast(1L).toFloat()
-    val clipTitle = if (clipIndex >= 0) VideoTimelineMath.segmentLabel(clipIndex) else "Selected Clip"
+    val clipTitle = buildString {
+        append(if (clipIndex >= 0) VideoTimelineMath.segmentLabel(clipIndex) else "Selected Clip")
+        selectedSegment.instanceLabel?.let { append(" · $it") }
+    }
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -1150,6 +1243,40 @@ private fun VideoTrimControlsCard(
                     Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.size(4.dp))
                     Text("Browse Files")
+                }
+            }
+
+            if (state.segments.size > 1) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onMoveLeft,
+                        enabled = !state.isExporting && clipIndex > 0,
+                        modifier = Modifier.testTag("video_clip_move_left"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.size(4.dp))
+                        Text(stringResource(R.string.video_action_move_left))
+                    }
+                    OutlinedButton(
+                        onClick = onMoveRight,
+                        enabled = !state.isExporting && clipIndex in 0 until state.segments.lastIndex,
+                        modifier = Modifier.testTag("video_clip_move_right"),
+                    ) {
+                        Text(stringResource(R.string.video_action_move_right))
+                        Spacer(Modifier.size(4.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
 
