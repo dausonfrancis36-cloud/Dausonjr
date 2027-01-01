@@ -95,6 +95,7 @@ fun VideoTimelineSection(
     onDuplicateSelected: () -> Unit = {},
     onRequestReplaceSelected: () -> Unit = {},
     onCloneSelected: () -> Unit = {},
+    showActionButtons: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val studioColors = LocalStudioColors.current
@@ -111,57 +112,38 @@ fun VideoTimelineSection(
             .testTag("video_timeline_section"),
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            // Timeline Header
+            // Compact Timeline Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Timeline",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        text = "${segments.size} clip${if (segments.size == 1) "" else "s"} · Playhead ${VideoTrimMath.formatTrimTimestamp(timelinePositionMs)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(
+                    text = "Timeline · ${segments.size} clip${if (segments.size == 1) "" else "s"} · ${VideoTrimMath.formatTrimTimestamp(timelinePositionMs)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
                 StudioBadge(
-                    text = "TOTAL ${VideoTrimMath.formatTrimTimestamp(totalDurationMs)}",
+                    text = VideoTrimMath.formatTrimTimestamp(totalDurationMs),
                     accentColor = studioColors.videoAccent,
                     containerColor = studioColors.videoContainer,
                 )
-            }
-
-            // Time Ruler
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                val ticks = 4
-                for (i in 0..ticks) {
-                    val tickMs = (safeTotalMs * i) / ticks
-                    Text(
-                        text = VideoTrimMath.formatTrimTimestamp(tickMs),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
             }
 
             // Proportional Clip Track + Vertical Playhead Overlay
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(72.dp)
+                    .height(48.dp)
                     .clip(MaterialTheme.shapes.medium)
                     .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                    .padding(4.dp)
+                    .padding(3.dp)
                     .testTag("video_timeline_track"),
             ) {
                 val trackWidth = maxWidth
@@ -222,12 +204,13 @@ fun VideoTimelineSection(
                 )
             }
 
-            // Four Core Video Editing Actions (Available in Standard, Professional, and Advanced modes)
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            // Core Video Editing Actions (optional when hosted in VideoEditingToolsPanel)
+            if (showActionButtons) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                 FilledTonalButton(
                     onClick = onImportClip,
                     enabled = !isExporting,
@@ -360,6 +343,7 @@ fun VideoTimelineSection(
                     Text(stringResource(R.string.video_action_clone))
                 }
             }
+            }
         }
     }
 }
@@ -459,9 +443,13 @@ private fun TimelineSegmentBlock(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (segment.isTrimmed) {
+                    if (segment.isTrimmed || segment.edits.hasAnyEdits) {
                         Text(
-                            text = "TRIM",
+                            text = when {
+                                segment.isTrimmed && segment.edits.hasAnyEdits -> "FX·T"
+                                segment.edits.hasAnyEdits -> "FX"
+                                else -> "TRIM"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = studioColors.videoAccent,
                             maxLines = 1,

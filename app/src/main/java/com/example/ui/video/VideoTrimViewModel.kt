@@ -14,6 +14,8 @@ import com.example.data.video.VideoLoadResult
 import com.example.data.video.VideoMergeEngine
 import com.example.data.video.VideoMergeExportResult
 import com.example.data.video.VideoMetadata
+import com.example.data.video.VideoRenderExportEngine
+import com.example.data.video.VideoRenderExportResult
 import com.example.data.video.VideoThumbnailStripLoader
 import com.example.data.video.VideoTrimEngine
 import com.example.data.video.VideoTrimExportResult
@@ -27,14 +29,26 @@ import com.example.domain.model.StudioProject
 import com.example.domain.video.ReplacementVideoInfo
 import com.example.domain.video.TimelinePositionMapping
 import com.example.domain.video.TimelineSegmentPlacement
+import com.example.domain.video.VideoAspectRatioPreset
+import com.example.domain.video.VideoClipEdits
 import com.example.domain.video.VideoClipOperationsMath
+import com.example.domain.video.VideoEditMath
+import com.example.domain.video.VideoExportFrameRate
+import com.example.domain.video.VideoExportMath
+import com.example.domain.video.VideoExportOptions
+import com.example.domain.video.VideoExportPlan
+import com.example.domain.video.VideoExportResolution
+import com.example.domain.video.VideoFilterPreset
 import com.example.domain.video.VideoPerformanceProfile
 import com.example.domain.video.VideoPlaybackMode
 import com.example.domain.video.VideoSplitResult
+import com.example.domain.video.VideoTextOverlay
 import com.example.domain.video.VideoTimelineMath
 import com.example.domain.video.VideoTimelineSegment
 import com.example.domain.video.VideoTimelineState
+import com.example.domain.video.VideoToolCategory
 import com.example.domain.video.VideoTrimMath
+import com.example.domain.video.VideoWatermarkConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -66,11 +80,29 @@ data class VideoTrimUiState(
     val pendingReplaceSegmentId: String? = null,
     val showMergeDialog: Boolean = false,
     val pendingSeekRequest: VideoSeekRequest? = null,
+    val activeToolCategory: VideoToolCategory = VideoToolCategory.EDIT,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
     val errorMessage: String? = null,
     val statusMessage: String? = null,
+    val exportOptions: VideoExportOptions = VideoExportOptions(),
     val lastExportSuccess: VideoTrimExportResult.Success? = null,
     val lastMergeExportSuccess: VideoMergeExportResult.Success? = null,
+    val lastRenderExportSuccess: VideoRenderExportResult.Success? = null,
 ) {
+    val selectedExportPlan: VideoExportPlan
+        get() = VideoExportMath.buildExportPlan(
+            segments = selectedSegment?.let(::listOf).orEmpty(),
+            options = exportOptions,
+            capabilities = capabilities,
+        )
+
+    val timelineExportPlan: VideoExportPlan
+        get() = VideoExportMath.buildExportPlan(
+            segments = segments,
+            options = exportOptions,
+            capabilities = capabilities,
+        )
     val placements: List<TimelineSegmentPlacement>
         get() = VideoTimelineMath.computePlacements(segments)
 
@@ -173,7 +205,11 @@ class VideoTrimViewModel(
     private val capabilityDetector: AndroidDeviceCapabilityDetector? = null,
     val thumbnailStripLoader: VideoThumbnailStripLoader? = null,
     private val videoMergeEngine: VideoMergeEngine? = null,
+    private val videoRenderExportEngine: VideoRenderExportEngine? = null,
 ) : ViewModel() {
+
+    val supportsReencodedExport: Boolean
+        get() = videoRenderExportEngine != null
 
     private val _uiState = MutableStateFlow(VideoTrimUiState())
     val uiState: StateFlow<VideoTrimUiState> = _uiState.asStateFlow()
@@ -181,6 +217,9 @@ class VideoTrimViewModel(
     private var exportJob: Job? = null
     private var loadedProjectVideoOnce = false
     private var seekCounter = 0L
+    private val undoStack = ArrayDeque<VideoTimelineState>()
+    private val redoStack = ArrayDeque<VideoTimelineState>()
+    private val maxHistoryEntries = 30
 
     init {
         viewModelScope.launch {
@@ -347,12 +386,17 @@ class VideoTrimViewModel(
 
         val placement = VideoTimelineMath.placementForSegment(updatedSegments, newSegment.id)
         val startPlayhead = placement?.timelineStartMs ?: 0L
+        if (currentSegments.isNotEmpty()) {
+            pushUndoSnapshot()
+        }
 
         _uiState.update {
             it.copy(
                 segments = updatedSegments,
                 selectedSegmentId = newSegment.id,
                 timelinePositionMs = startPlayhead,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
                 playbackMode = VideoPlaybackMode.TIMELINE,
                 isPlaying = false,
                 isLoadingVideo = false,
@@ -483,12 +527,16 @@ class VideoTrimViewModel(
 
     // --- 2. VIDEO TRIMMING (Non-destructive per selected segment) ---
 
-    fun updateTrimRange(startMs: Long, endMs: Long) {
+    fun updateTrimRange(startMs: Long, endMs: Long, recordUndo: Boolean = true) {
         val state = _uiState.value
         val target = state.selectedSegment ?: return
         val updatedSegment = VideoTimelineMath.clampSegmentTrim(target, startMs, endMs)
         val prevStart = target.trimStartMs
         val prevEnd = target.trimEndMs
+        if (updatedSegment.trimStartMs == prevStart && updatedSegment.trimEndMs == prevEnd) return
+        if (recordUndo) {
+            pushUndoSnapshot()
+        }
 
         val updatedSegments = state.segments.map { if (it.id == target.id) updatedSegment else it }
         val placement = VideoTimelineMath.placementForSegment(updatedSegments, target.id) ?: return
@@ -505,6 +553,8 @@ class VideoTrimViewModel(
                 segments = updatedSegments,
                 timelinePositionMs = nextTimelinePos.coerceIn(0L, VideoTimelineMath.totalDurationMs(updatedSegments)),
                 isPlaying = false,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
                 pendingSeekRequest = nextSeekRequest(updatedSegment.id, updatedSegment.sourceUri, focusSourceMs),
                 errorMessage = null,
             )
@@ -545,6 +595,8 @@ class VideoTrimViewModel(
     fun resetTrimRange() {
         val state = _uiState.value
         val target = state.selectedSegment ?: return
+        if (!target.isTrimmed) return
+        pushUndoSnapshot()
         val resetSeg = target.copy(
             trimStartMs = 0L,
             trimEndMs = target.sourceDurationMs,
@@ -556,6 +608,8 @@ class VideoTrimViewModel(
                 segments = updatedSegments,
                 timelinePositionMs = placement.timelineStartMs,
                 isPlaying = false,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
                 pendingSeekRequest = nextSeekRequest(resetSeg.id, resetSeg.sourceUri, 0L),
                 statusMessage = "Clip trim reset to full source video.",
                 errorMessage = null,
@@ -583,6 +637,7 @@ class VideoTrimViewModel(
             )
         ) {
             is VideoSplitResult.Success -> {
+                pushUndoSnapshot()
                 val rightPlacement = VideoTimelineMath.placementForSegment(result.segments, result.rightSegment.id)
                 val newPlayhead = rightPlacement?.timelineStartMs ?: state.timelinePositionMs
                 _uiState.update {
@@ -591,6 +646,8 @@ class VideoTrimViewModel(
                         selectedSegmentId = result.rightSegment.id,
                         timelinePositionMs = newPlayhead,
                         isPlaying = false,
+                        canUndo = undoStack.isNotEmpty(),
+                        canRedo = redoStack.isNotEmpty(),
                         playbackMode = VideoPlaybackMode.TIMELINE,
                         pendingSeekRequest = nextSeekRequest(
                             segmentId = result.rightSegment.id,
@@ -644,6 +701,7 @@ class VideoTrimViewModel(
         )
         val nextTotal = VideoTimelineMath.totalDurationMs(result.segments)
 
+        pushUndoSnapshot()
         _uiState.update {
             it.copy(
                 segments = result.segments,
@@ -651,6 +709,8 @@ class VideoTrimViewModel(
                 timelinePositionMs = result.nextPlayheadPositionMs,
                 pendingDeleteSegment = null,
                 isPlaying = false,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
                 playbackMode = VideoPlaybackMode.TIMELINE,
                 pendingSeekRequest = nextMapping?.let { m ->
                     nextSeekRequest(m.segment.id, m.segment.sourceUri, m.sourcePositionMs)
@@ -680,12 +740,15 @@ class VideoTrimViewModel(
         val nextPlayhead = placement?.timelineStartMs ?: state.timelinePositionMs
         val totalMs = VideoTimelineMath.totalDurationMs(result.segments)
 
+        pushUndoSnapshot()
         _uiState.update {
             it.copy(
                 segments = result.segments,
                 selectedSegmentId = result.duplicatedSegment.id,
                 timelinePositionMs = nextPlayhead,
                 isPlaying = false,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
                 playbackMode = VideoPlaybackMode.TIMELINE,
                 pendingSeekRequest = nextSeekRequest(
                     segmentId = result.duplicatedSegment.id,
@@ -717,12 +780,15 @@ class VideoTrimViewModel(
         val nextPlayhead = placement?.timelineStartMs ?: state.timelinePositionMs
         val totalMs = VideoTimelineMath.totalDurationMs(result.segments)
 
+        pushUndoSnapshot()
         _uiState.update {
             it.copy(
                 segments = result.segments,
                 selectedSegmentId = result.clonedSegment.id,
                 timelinePositionMs = nextPlayhead,
                 isPlaying = false,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
                 playbackMode = VideoPlaybackMode.TIMELINE,
                 pendingSeekRequest = nextSeekRequest(
                     segmentId = result.clonedSegment.id,
@@ -751,12 +817,15 @@ class VideoTrimViewModel(
         val updated = VideoClipOperationsMath.moveSegment(state.segments, segmentId, delta)
         if (updated == state.segments) return
         val placement = VideoTimelineMath.placementForSegment(updated, segmentId) ?: return
+        pushUndoSnapshot()
         _uiState.update {
             it.copy(
                 segments = updated,
                 selectedSegmentId = segmentId,
                 timelinePositionMs = placement.timelineStartMs,
                 isPlaying = false,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
                 pendingSeekRequest = nextSeekRequest(
                     segmentId = placement.segment.id,
                     sourceUri = placement.segment.sourceUri,
@@ -867,6 +936,7 @@ class VideoTrimViewModel(
             result.note?.let { append(" $it") }
         }
 
+        pushUndoSnapshot()
         _uiState.update {
             it.copy(
                 segments = result.segments,
@@ -874,6 +944,8 @@ class VideoTrimViewModel(
                 timelinePositionMs = nextPlayhead,
                 isLoadingVideo = false,
                 isPlaying = false,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
                 pendingReplaceSegmentId = null,
                 playbackMode = VideoPlaybackMode.TIMELINE,
                 pendingSeekRequest = nextSeekRequest(
@@ -919,12 +991,17 @@ class VideoTrimViewModel(
         val remaining = state.segments.filterNot { seg -> ordered.any { it.id == seg.id } }
         val updatedSegments = ordered + remaining
         val first = ordered.first()
+        if (updatedSegments != state.segments) {
+            pushUndoSnapshot()
+        }
         _uiState.update {
             it.copy(
                 segments = updatedSegments,
                 selectedSegmentId = first.id,
                 timelinePositionMs = 0L,
                 showMergeDialog = false,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
                 playbackMode = VideoPlaybackMode.TIMELINE,
                 isPlaying = true,
                 pendingSeekRequest = nextSeekRequest(first.id, first.sourceUri, first.trimStartMs),
@@ -938,16 +1015,61 @@ class VideoTrimViewModel(
     fun mergeToGallery(orderedSegmentIds: List<String>, outputBaseName: String) {
         val state = _uiState.value
         if (state.isExporting) return
-        val engine = videoMergeEngine ?: run {
-            _uiState.update { it.copy(errorMessage = "Merge export engine is unavailable.") }
-            return
-        }
         val ordered = orderedSegmentIds.mapNotNull { id -> state.segments.firstOrNull { it.id == id } }
         if (ordered.size < 2) {
             _uiState.update { it.copy(errorMessage = "Select at least 2 clips to merge.") }
             return
         }
 
+        val renderEngine = videoRenderExportEngine
+        if (renderEngine != null) {
+            exportJob = viewModelScope.launch {
+                _uiState.update {
+                    it.copy(
+                        isPlaying = false,
+                        showMergeDialog = false,
+                        isExporting = true,
+                        exportProgress = 0.04f,
+                        exportStageLabel = "Preparing merged video...",
+                        errorMessage = null,
+                        statusMessage = null,
+                        lastMergeExportSuccess = null,
+                        lastRenderExportSuccess = null,
+                    )
+                }
+                try {
+                    val result = renderEngine.exportToMediaStore(
+                        segments = ordered,
+                        outputBaseName = outputBaseName,
+                        options = state.exportOptions,
+                        capabilities = state.capabilities,
+                        maxBufferBytes = state.performanceProfile.muxBufferCapBytes,
+                    ) { progress, stage ->
+                        _uiState.update { it.copy(exportProgress = progress, exportStageLabel = stage) }
+                    }
+                    handleRenderExportResult(
+                        result = result,
+                        destinationLabel = "Movies/Dauson Studio",
+                        isMerge = true,
+                    )
+                } catch (_: CancellationException) {
+                    _uiState.update {
+                        it.copy(
+                            isExporting = false,
+                            exportProgress = 0f,
+                            exportStageLabel = "",
+                            statusMessage = "Video merge cancelled.",
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        val engine = videoMergeEngine ?: run {
+            _uiState.update { it.copy(errorMessage = "Merge export engine is unavailable.") }
+            return
+        }
         val bufferCap = state.performanceProfile.muxBufferCapBytes
         exportJob = viewModelScope.launch {
             _uiState.update {
@@ -987,16 +1109,62 @@ class VideoTrimViewModel(
     fun mergeToDocumentUri(orderedSegmentIds: List<String>, targetUri: Uri, displayName: String) {
         val state = _uiState.value
         if (state.isExporting) return
-        val engine = videoMergeEngine ?: run {
-            _uiState.update { it.copy(errorMessage = "Merge export engine is unavailable.") }
-            return
-        }
         val ordered = orderedSegmentIds.mapNotNull { id -> state.segments.firstOrNull { it.id == id } }
         if (ordered.size < 2) {
             _uiState.update { it.copy(errorMessage = "Select at least 2 clips to merge.") }
             return
         }
 
+        val renderEngine = videoRenderExportEngine
+        if (renderEngine != null) {
+            exportJob = viewModelScope.launch {
+                _uiState.update {
+                    it.copy(
+                        isPlaying = false,
+                        showMergeDialog = false,
+                        isExporting = true,
+                        exportProgress = 0.04f,
+                        exportStageLabel = "Preparing merged video...",
+                        errorMessage = null,
+                        statusMessage = null,
+                        lastMergeExportSuccess = null,
+                        lastRenderExportSuccess = null,
+                    )
+                }
+                try {
+                    val result = renderEngine.exportToDocumentUri(
+                        segments = ordered,
+                        targetUri = targetUri,
+                        displayName = displayName,
+                        options = state.exportOptions,
+                        capabilities = state.capabilities,
+                        maxBufferBytes = state.performanceProfile.muxBufferCapBytes,
+                    ) { progress, stage ->
+                        _uiState.update { it.copy(exportProgress = progress, exportStageLabel = stage) }
+                    }
+                    handleRenderExportResult(
+                        result = result,
+                        destinationLabel = "selected folder",
+                        isMerge = true,
+                    )
+                } catch (_: CancellationException) {
+                    _uiState.update {
+                        it.copy(
+                            isExporting = false,
+                            exportProgress = 0f,
+                            exportStageLabel = "",
+                            statusMessage = "Video merge cancelled.",
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        val engine = videoMergeEngine ?: run {
+            _uiState.update { it.copy(errorMessage = "Merge export engine is unavailable.") }
+            return
+        }
         val bufferCap = state.performanceProfile.muxBufferCapBytes
         exportJob = viewModelScope.launch {
             _uiState.update {
@@ -1167,12 +1335,73 @@ class VideoTrimViewModel(
         }
     }
 
-    // --- EXISTING SINGLE-SEGMENT EXPORT (Preserved) ---
+    // --- EXPORT OPTIONS & UNIFIED RENDER EXPORT ---
+
+    fun setExportResolution(resolution: VideoExportResolution) {
+        _uiState.update { it.copy(exportOptions = it.exportOptions.copy(resolution = resolution)) }
+    }
+
+    fun setExportFrameRate(frameRate: VideoExportFrameRate) {
+        _uiState.update { it.copy(exportOptions = it.exportOptions.copy(frameRate = frameRate)) }
+    }
+
+    fun setUseFastLosslessWhenUnedited(enabled: Boolean) {
+        _uiState.update {
+            it.copy(exportOptions = it.exportOptions.copy(useFastLosslessWhenUnedited = enabled))
+        }
+    }
 
     fun exportToGallery(outputBaseName: String) {
         val state = _uiState.value
+        val selected = state.selectedSegment ?: return
         val meta = state.metadata ?: return
         if (state.isExporting) return
+
+        val renderEngine = videoRenderExportEngine
+        if (renderEngine != null) {
+            exportJob = viewModelScope.launch {
+                _uiState.update {
+                    it.copy(
+                        isPlaying = false,
+                        isExporting = true,
+                        exportProgress = 0.04f,
+                        exportStageLabel = "Preparing export...",
+                        errorMessage = null,
+                        statusMessage = null,
+                        lastExportSuccess = null,
+                        lastRenderExportSuccess = null,
+                    )
+                }
+                try {
+                    val result = renderEngine.exportToMediaStore(
+                        segments = listOf(selected),
+                        outputBaseName = outputBaseName,
+                        options = state.exportOptions,
+                        capabilities = state.capabilities,
+                        maxBufferBytes = state.performanceProfile.muxBufferCapBytes,
+                    ) { progress, stage ->
+                        _uiState.update {
+                            it.copy(exportProgress = progress, exportStageLabel = stage)
+                        }
+                    }
+                    handleRenderExportResult(
+                        result = result,
+                        destinationLabel = "Movies/Dauson Studio",
+                        isMerge = false,
+                    )
+                } catch (_: CancellationException) {
+                    _uiState.update {
+                        it.copy(
+                            isExporting = false,
+                            exportProgress = 0f,
+                            exportStageLabel = "",
+                            statusMessage = "Video export cancelled.",
+                        )
+                    }
+                }
+            }
+            return
+        }
 
         val sourceUri = runCatching { Uri.parse(meta.uriString) }.getOrNull() ?: return
         val clamped = VideoTrimMath.clampTrimRange(state.trimStartMs, state.trimEndMs, meta.durationMs)
@@ -1191,11 +1420,12 @@ class VideoTrimViewModel(
                 )
             }
             try {
+                val effectiveRotation = selected.effectiveRotationDegrees
                 val result = videoTrimEngine.trimAndExportToMediaStore(
                     sourceUri = sourceUri,
                     startMs = clamped.startMs,
                     endMs = clamped.endMs,
-                    rotationDegrees = meta.rotationDegrees,
+                    rotationDegrees = effectiveRotation,
                     outputBaseName = outputBaseName,
                     maxBufferBytes = bufferCap,
                 ) { progress, stage ->
@@ -1219,8 +1449,56 @@ class VideoTrimViewModel(
 
     fun exportToDocumentUri(targetUri: Uri, displayName: String) {
         val state = _uiState.value
+        val selected = state.selectedSegment ?: return
         val meta = state.metadata ?: return
         if (state.isExporting) return
+
+        val renderEngine = videoRenderExportEngine
+        if (renderEngine != null) {
+            exportJob = viewModelScope.launch {
+                _uiState.update {
+                    it.copy(
+                        isPlaying = false,
+                        isExporting = true,
+                        exportProgress = 0.04f,
+                        exportStageLabel = "Preparing export...",
+                        errorMessage = null,
+                        statusMessage = null,
+                        lastExportSuccess = null,
+                        lastRenderExportSuccess = null,
+                    )
+                }
+                try {
+                    val result = renderEngine.exportToDocumentUri(
+                        segments = listOf(selected),
+                        targetUri = targetUri,
+                        displayName = displayName,
+                        options = state.exportOptions,
+                        capabilities = state.capabilities,
+                        maxBufferBytes = state.performanceProfile.muxBufferCapBytes,
+                    ) { progress, stage ->
+                        _uiState.update {
+                            it.copy(exportProgress = progress, exportStageLabel = stage)
+                        }
+                    }
+                    handleRenderExportResult(
+                        result = result,
+                        destinationLabel = "selected folder",
+                        isMerge = false,
+                    )
+                } catch (_: CancellationException) {
+                    _uiState.update {
+                        it.copy(
+                            isExporting = false,
+                            exportProgress = 0f,
+                            exportStageLabel = "",
+                            statusMessage = "Video export cancelled.",
+                        )
+                    }
+                }
+            }
+            return
+        }
 
         val sourceUri = runCatching { Uri.parse(meta.uriString) }.getOrNull() ?: return
         val clamped = VideoTrimMath.clampTrimRange(state.trimStartMs, state.trimEndMs, meta.durationMs)
@@ -1239,13 +1517,14 @@ class VideoTrimViewModel(
                 )
             }
             try {
+                val effectiveRotation = selected.effectiveRotationDegrees
                 val result = videoTrimEngine.trimAndExportToDocumentUri(
                     sourceUri = sourceUri,
                     targetUri = targetUri,
                     displayName = displayName,
                     startMs = clamped.startMs,
                     endMs = clamped.endMs,
-                    rotationDegrees = meta.rotationDegrees,
+                    rotationDegrees = effectiveRotation,
                     maxBufferBytes = bufferCap,
                 ) { progress, stage ->
                     _uiState.update {
@@ -1269,6 +1548,87 @@ class VideoTrimViewModel(
     fun cancelExport() {
         exportJob?.cancel()
         exportJob = null
+    }
+
+    private fun handleRenderExportResult(
+        result: VideoRenderExportResult,
+        destinationLabel: String,
+        isMerge: Boolean,
+    ) {
+        when (result) {
+            is VideoRenderExportResult.Success -> {
+                val modeLabel = if (result.usedReencoding) "rendered" else "lossless copy"
+                val opsText = if (result.appliedOperations.isNotEmpty()) {
+                    " Applied: ${result.appliedOperations.joinToString(", ")}."
+                } else {
+                    ""
+                }
+                val extra = result.note?.let { " $it" }.orEmpty()
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        exportProgress = 1f,
+                        exportStageLabel = "",
+                        lastRenderExportSuccess = result,
+                        lastExportSuccess = if (!isMerge) {
+                            VideoTrimExportResult.Success(
+                                outputUri = result.outputUri,
+                                outputDisplayName = result.outputDisplayName,
+                                outputDurationMs = result.outputDurationMs,
+                                bytesWritten = result.bytesWritten,
+                                keyframeAlignedStartMs = 0L,
+                            )
+                        } else {
+                            it.lastExportSuccess
+                        },
+                        lastMergeExportSuccess = if (isMerge) {
+                            VideoMergeExportResult.Success(
+                                outputUri = result.outputUri,
+                                outputDisplayName = result.outputDisplayName,
+                                outputDurationMs = result.outputDurationMs,
+                                mergedClipCount = result.exportedClipCount,
+                                bytesWritten = result.bytesWritten,
+                                audioIncluded = true,
+                                note = result.note,
+                            )
+                        } else {
+                            it.lastMergeExportSuccess
+                        },
+                        statusMessage = "Saved '${result.outputDisplayName}' (${result.outputResolution}, ${VideoTrimMath.formatTrimTimestamp(result.outputDurationMs)}, $modeLabel) to $destinationLabel.$opsText$extra",
+                    )
+                }
+            }
+            is VideoRenderExportResult.UnsupportedOperation -> {
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        exportProgress = 0f,
+                        exportStageLabel = "",
+                        errorMessage = "Unsupported export operation: ${result.reasons.joinToString(" ")}",
+                    )
+                }
+            }
+            is VideoRenderExportResult.InsufficientStorage -> {
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        exportProgress = 0f,
+                        exportStageLabel = "",
+                        errorMessage = "Insufficient storage (${result.availableMb} MB free, ~${result.requiredMb} MB needed). Free space before exporting.",
+                    )
+                }
+            }
+            is VideoRenderExportResult.Failure -> {
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        exportProgress = 0f,
+                        exportStageLabel = "",
+                        errorMessage = "Export failed: ${result.reason}",
+                    )
+                }
+            }
+        }
     }
 
     private fun handleExportResult(result: VideoTrimExportResult, destinationLabel: String) {
@@ -1334,6 +1694,177 @@ class VideoTrimViewModel(
             sourceUri = sourceUri,
             sourcePositionMs = sourcePositionMs,
         )
+    }
+
+    // --- 9. LIVE PREVIEW TOOL CATEGORIES, NON-DESTRUCTIVE EDITS & UNDO/REDO ---
+
+    fun selectToolCategory(category: VideoToolCategory) {
+        _uiState.update { it.copy(activeToolCategory = category) }
+    }
+
+    fun recordUndoCheckpoint() {
+        pushUndoSnapshot()
+        _uiState.update {
+            it.copy(canUndo = undoStack.isNotEmpty(), canRedo = redoStack.isNotEmpty())
+        }
+    }
+
+    fun undo() {
+        if (undoStack.isEmpty()) return
+        val currentSnapshot = currentTimelineSnapshot()
+        val previous = undoStack.removeLast()
+        redoStack.addLast(currentSnapshot)
+        trimHistorySize(redoStack)
+        applyTimelineSnapshot(previous, status = "Undid last edit.")
+    }
+
+    fun redo() {
+        if (redoStack.isEmpty()) return
+        val currentSnapshot = currentTimelineSnapshot()
+        val next = redoStack.removeLast()
+        undoStack.addLast(currentSnapshot)
+        trimHistorySize(undoStack)
+        applyTimelineSnapshot(next, status = "Redid edit.")
+    }
+
+    fun updateSelectedEdits(
+        recordUndo: Boolean = true,
+        transform: (VideoClipEdits) -> VideoClipEdits,
+    ) {
+        val state = _uiState.value
+        val target = state.selectedSegment ?: return
+        val nextEdits = transform(target.edits)
+        if (nextEdits == target.edits) return
+        if (recordUndo) {
+            pushUndoSnapshot()
+        }
+        val updatedSegments = state.segments.map { seg ->
+            if (seg.id == target.id) seg.copy(edits = nextEdits) else seg
+        }
+        _uiState.update {
+            it.copy(
+                segments = updatedSegments,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                errorMessage = null,
+            )
+        }
+        persistTimelineIfProjectOpen()
+    }
+
+    fun setAspectRatio(preset: VideoAspectRatioPreset) {
+        updateSelectedEdits(recordUndo = true) { it.copy(aspectRatio = preset) }
+    }
+
+    fun rotateSelectedClip90() {
+        updateSelectedEdits(recordUndo = true) {
+            it.copy(rotationDegrees = VideoClipEdits.normalizedRotation(it.rotationDegrees + 90))
+        }
+    }
+
+    fun toggleFlipHorizontal() {
+        updateSelectedEdits(recordUndo = true) { it.copy(flipHorizontal = !it.flipHorizontal) }
+    }
+
+    fun toggleFlipVertical() {
+        updateSelectedEdits(recordUndo = true) { it.copy(flipVertical = !it.flipVertical) }
+    }
+
+    fun resetSelectedTransform() {
+        updateSelectedEdits(recordUndo = true) { VideoEditMath.resetTransform(it) }
+    }
+
+    fun setFilterPreset(preset: VideoFilterPreset) {
+        updateSelectedEdits(recordUndo = true) { it.copy(filterPreset = preset) }
+    }
+
+    fun resetSelectedColor() {
+        updateSelectedEdits(recordUndo = true) { VideoEditMath.resetColor(it) }
+    }
+
+    fun setPlaybackSpeed(speed: Float, recordUndo: Boolean = false) {
+        val clamped = speed.coerceIn(0.25f, 2.5f)
+        updateSelectedEdits(recordUndo = recordUndo) { it.copy(speed = clamped) }
+    }
+
+    fun toggleSelectedMute() {
+        updateSelectedEdits(recordUndo = true) { it.copy(isMuted = !it.isMuted) }
+    }
+
+    fun resetSelectedAudio() {
+        updateSelectedEdits(recordUndo = true) { VideoEditMath.resetAudio(it) }
+    }
+
+    fun addTextOverlay(overlay: VideoTextOverlay) {
+        val clean = overlay.copy(text = overlay.text.trim())
+        if (clean.text.isEmpty()) return
+        updateSelectedEdits(recordUndo = true) { it.copy(textOverlays = it.textOverlays + clean) }
+    }
+
+    fun updateTextOverlay(overlay: VideoTextOverlay, recordUndo: Boolean = false) {
+        updateSelectedEdits(recordUndo = recordUndo) { current ->
+            current.copy(
+                textOverlays = current.textOverlays.map { existing ->
+                    if (existing.id == overlay.id) overlay else existing
+                },
+            )
+        }
+    }
+
+    fun deleteTextOverlay(overlayId: String) {
+        updateSelectedEdits(recordUndo = true) { current ->
+            current.copy(textOverlays = current.textOverlays.filterNot { it.id == overlayId })
+        }
+    }
+
+    fun updateWatermark(config: VideoWatermarkConfig, recordUndo: Boolean = false) {
+        updateSelectedEdits(recordUndo = recordUndo) { it.copy(watermark = config) }
+    }
+
+    private fun currentTimelineSnapshot(): VideoTimelineState {
+        val state = _uiState.value
+        return VideoTimelineState(
+            segments = state.segments,
+            selectedSegmentId = state.selectedSegmentId,
+            playheadPositionMs = state.timelinePositionMs,
+        )
+    }
+
+    private fun pushUndoSnapshot() {
+        undoStack.addLast(currentTimelineSnapshot())
+        trimHistorySize(undoStack)
+        redoStack.clear()
+    }
+
+    private fun trimHistorySize(stack: ArrayDeque<VideoTimelineState>) {
+        while (stack.size > maxHistoryEntries) {
+            stack.removeFirst()
+        }
+    }
+
+    private fun applyTimelineSnapshot(snapshot: VideoTimelineState, status: String) {
+        val total = VideoTimelineMath.totalDurationMs(snapshot.segments)
+        val clampedPos = snapshot.playheadPositionMs.coerceIn(0L, total)
+        val mapping = VideoTimelineMath.locateAtTimelinePosition(snapshot.segments, clampedPos)
+        val validSelectedId = snapshot.selectedSegmentId
+            ?.takeIf { id -> snapshot.segments.any { it.id == id } }
+            ?: mapping?.segment?.id
+        _uiState.update {
+            it.copy(
+                segments = snapshot.segments,
+                selectedSegmentId = validSelectedId,
+                timelinePositionMs = clampedPos,
+                isPlaying = false,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                pendingSeekRequest = mapping?.let { m ->
+                    nextSeekRequest(m.segment.id, m.segment.sourceUri, m.sourcePositionMs)
+                },
+                statusMessage = status,
+                errorMessage = null,
+            )
+        }
+        persistTimelineIfProjectOpen()
     }
 
     fun clearFeedback() {

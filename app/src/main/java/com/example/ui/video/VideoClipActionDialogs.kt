@@ -59,6 +59,7 @@ import com.example.ui.theme.LocalStudioColors
 fun VideoMergeClipsDialog(
     segments: List<VideoTimelineSegment>,
     isExporting: Boolean,
+    supportsReencodedMerge: Boolean = true,
     onDismiss: () -> Unit,
     onPreviewMerged: (orderedIds: List<String>) -> Unit,
     onExportMergedToGallery: (orderedIds: List<String>, baseName: String) -> Unit,
@@ -83,7 +84,13 @@ fun VideoMergeClipsDialog(
     val selectedOrderedIds = selectedOrderedSegments.map { it.id }
     val readyValidation = validation as? VideoMergeValidationResult.Ready
     val canPreview = readyValidation != null && !isExporting
-    val canExportMp4 = readyValidation?.losslessMp4Compatible == true && !isExporting && fileName.isNotBlank()
+    val hasVisualOrAudioEdits = remember(selectedOrderedSegments) {
+        selectedOrderedSegments.any { it.edits.hasPreviewOnlyEdits }
+    }
+    val canExportMp4 = readyValidation != null &&
+        (supportsReencodedMerge || readyValidation.losslessMp4Compatible) &&
+        !isExporting &&
+        fileName.isNotBlank()
 
     AlertDialog(
         onDismissRequest = { if (!isExporting) onDismiss() },
@@ -206,7 +213,14 @@ fun VideoMergeClipsDialog(
                         )
                     }
                     is VideoMergeValidationResult.Ready -> {
-                        validation.compatibilityNote?.let { note ->
+                        val noteText = when {
+                            supportsReencodedMerge && hasVisualOrAudioEdits ->
+                                "Selected clips include live edits (crop, color, speed, audio, or overlays) and will be rendered and re-encoded into a single MP4."
+                            supportsReencodedMerge && !validation.losslessMp4Compatible ->
+                                "Clips have different formats or resolutions and will be normalized and re-encoded into a single MP4."
+                            else -> validation.compatibilityNote
+                        }
+                        noteText?.let { note ->
                             Surface(
                                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
                                 shape = MaterialTheme.shapes.small,

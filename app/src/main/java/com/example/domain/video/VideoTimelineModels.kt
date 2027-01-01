@@ -27,6 +27,7 @@ data class VideoTimelineSegment(
     val hasAudioTrack: Boolean = false,
     val sourceGroupId: String? = null,
     val instanceLabel: String? = null,
+    val edits: VideoClipEdits = VideoClipEdits(),
 ) {
     val durationMs: Long
         get() = (trimEndMs - trimStartMs).coerceAtLeast(0L)
@@ -36,6 +37,12 @@ data class VideoTimelineSegment(
 
     val isCloneInstance: Boolean
         get() = instanceLabel != null
+
+    val effectiveRotationDegrees: Int
+        get() = VideoEditMath.effectiveRotationDegrees(rotationDegrees, edits.rotationDegrees)
+
+    val hasAnyEdits: Boolean
+        get() = isTrimmed || edits.hasAnyEdits
 
     val resolutionLabel: String
         get() = if (width > 0 && height > 0) "${width}×${height}" else "Unknown"

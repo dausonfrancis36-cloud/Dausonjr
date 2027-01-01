@@ -51,6 +51,14 @@ class AppContainer(context: Context) {
     val videoMergeEngine: com.example.data.video.VideoMergeEngine by lazy {
         com.example.data.video.VideoMergeEngine(appContext)
     }
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    val videoRenderExportEngine: com.example.data.video.VideoRenderExportEngine by lazy {
+        com.example.data.video.VideoRenderExportEngine(
+            context = appContext,
+            losslessTrimEngine = videoTrimEngine,
+            losslessMergeEngine = videoMergeEngine,
+        )
+    }
     val videoThumbnailStripLoader: com.example.data.video.VideoThumbnailStripLoader by lazy {
         com.example.data.video.VideoThumbnailStripLoader(appContext)
     }
